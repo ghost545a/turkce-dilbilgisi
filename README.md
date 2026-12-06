@@ -8,6 +8,7 @@ An interactive radial mind-map of Turkish grammar, written in Rust, compiled to 
 - Rule Inspector drawer with highlighted suffixes
 - **Study by Level (beta):** the same rules arranged as a house of six CEFR floors, A1 on the ground floor and C2 at the top
 - **Player (beta):** study any video with Turkish and English subtitles; click a Turkish word to see its meaning, save it and replay it. Subtitles can be loaded from `.srt` files or created automatically (speech recognition + translation on your own device, or with your own OpenAI / Groq / Qwen API key). Web version of the [TRLearn desktop player](https://github.com/ghost545a/trlearn-player).
+- **Cards (beta):** Anki-style flashcards for the 10,000 most frequent Turkish words, in frequency order. Answer each word with ✗ never known, ? heard it before or ✓ I understand; unknown words come back sooner. Progress is kept in the browser, can be saved to and loaded from a JSON file, and can be exported as a text file that Anki imports directly.
 - Frequency dictionary of 200 verbs and 150 adjectives with its own search (ranking is approximate)
 
 ## Run
@@ -27,6 +28,7 @@ Then open http://localhost:5173.
 | `/main/` | Radial map grouped by topic |
 | `/by-level/` | House of six floors grouped by CEFR level (beta) |
 | `/player/` | Video player with clickable subtitles and automatic subtitles (beta) |
+| `/cards/` | Flashcards for the 10,000 most frequent words (beta) |
 | `/` | Redirects to `/main/` |
 
 ## Build
@@ -58,13 +60,18 @@ $env:CARGO_TARGET_DIR = "$env:TEMP\tgm-target"
 | `ui.js` | Shared springs, drawers, dialogs and focus handling (all pages). |
 | `src/player/` | SRT parser and Turkish-aware dictionary lookup for the player (ported from the desktop app). |
 | `player/` | The player page: `player.js` (playback, subtitles, saved words), `autosubs.js` + `asr-worker.js` + `audio-utils.js` (automatic subtitles), `tr_en_dictionary.tsv`, `samples/`. |
+| `cards/` | The cards page: `cards.js` (scheduling, save / load, Anki export), `turkish_10k.tsv` (rank, word, count). Meanings are looked up live in `player/tr_en_dictionary.tsv`. |
+| `tools/fetch_wordlist.py` | Rebuilds `cards/turkish_10k.tsv` from Wiktionary. |
 
 ## Keys
 
 `/` search · `D` dictionary · `E` expand all · `C` collapse all · `0` reset camera · arrows pan · `+` / `-` zoom · `Esc` close
 
-## Player data and models
+Cards: `1` ✗ never known · `2` ? heard it before · `3` ✓ I understand · `Space` show meaning / next · `Z` undo · `S` save · `L` load
 
+## Data and models
+
+- `cards/turkish_10k.tsv` comes from Wiktionary's [Turkish frequency list](https://en.wiktionary.org/wiki/Wiktionary:Frequency_lists/Turkish_WordList_10K) (counted in 92 million words of film subtitles), available under CC BY-SA 4.0 and the GFDL. Words that differ only by a capital letter (`iyi` / `İyi`) are merged into one card, so there are 9,911 cards; the ranks are Wiktionary's.
 - `player/tr_en_dictionary.tsv` comes from the [kaikki.org](https://kaikki.org/dictionary/Turkish/) extract of English Wiktionary and is available under CC BY-SA 4.0 and the GFDL.
 - Turkish-only speech models **seda v0.2** and **seda v0.2-tiny** by atasoglu ([Hugging Face](https://huggingface.co/atasoglu/seda-v0.2), CC BY-SA 4.0) run in the browser with the official [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) v1.13.7 WebAssembly build (Apache-2.0, vendored in `player/vendor/sherpa-onnx/`); the model files are downloaded from Hugging Face on first use.
 - Automatic subtitles on the visitor's device use [Transformers.js](https://github.com/huggingface/transformers.js) 3.8.1 from jsDelivr, the multilingual Whisper models from `onnx-community` (MIT) and `Xenova/opus-mt-tr-en` (Apache 2.0), downloaded from Hugging Face on first use; desktop Chrome's built-in translator is used when available.

@@ -1,0 +1,191 @@
+/* ───────────── Cards page (extends ../styles.css) ───────────── */
+
+body.cards-page {
+  overflow: auto;
+  background:
+    radial-gradient(1200px 600px at 50% -10%, rgba(155, 17, 30, 0.16), transparent 60%),
+    var(--bg);
+}
+html:has(body.cards-page) { overflow: auto; }
+
+.cards-page .hud { position: sticky; top: 0; left: 0; right: 0; padding: 14px; margin: 0; background: linear-gradient(var(--bg) 70%, transparent); }
+.cards-page .hud .actions { margin-left: auto; }
+.action-file {
+  position: relative; display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px;
+  color: var(--text); font: 500 0.8125rem var(--ui); white-space: nowrap; cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.action-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.action-file:hover { background: rgba(220, 20, 60, 0.18); color: #fff; }
+.action-file:focus-within { outline: 2px solid var(--crimson); outline-offset: -2px; }
+
+.cards-layout { max-width: 760px; margin: 0 auto; padding: 4px 16px 24px; }
+
+/* ── Progress strip ── */
+.strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+  padding: 12px 14px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+.stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; flex: 1 1 auto; }
+.stat { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+.stat b { color: var(--text); font: 600 0.875rem var(--mono); }
+.stat .dot { width: 9px; height: 9px; border-radius: 50%; }
+.stat.never .dot { background: #FF4D6D; }
+.stat.heard .dot { background: #F5B942; }
+.stat.known .dot { background: #3DD68C; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.goto { display: flex; align-items: center; gap: 6px; font-size: 0.7812rem; color: var(--muted); }
+.goto input {
+  width: 76px; height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.35); color: var(--text); font: 0.8125rem var(--mono);
+}
+.goto button {
+  height: 30px; padding: 0 10px; border-radius: 8px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); color: var(--text); font: 500 0.7812rem var(--ui);
+}
+.goto button:hover { border-color: rgba(220, 20, 60, 0.6); }
+
+.bar { flex-basis: 100%; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.bar span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--deep-red), var(--crimson)); transition: width 0.3s; }
+
+/* ── Card ── */
+.deck { margin-top: 18px; }
+.card {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 14px;
+  min-height: 300px; padding: 22px 24px 20px; border-radius: 18px; text-align: center;
+  background: linear-gradient(160deg, rgba(34, 22, 28, 0.9), rgba(16, 16, 22, 0.94));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 0.2s;
+}
+.card[data-flash="never"] { border-color: rgba(255, 77, 109, 0.75); }
+.card[data-flash="heard"] { border-color: rgba(245, 185, 66, 0.75); }
+.card[data-flash="known"] { border-color: rgba(61, 214, 140, 0.75); }
+.card-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; font: 500 0.75rem var(--mono); color: var(--dim); }
+.card-kind {
+  padding: 2px 8px; border-radius: 6px; font-family: var(--ui); font-weight: 600; letter-spacing: 0.04em;
+  background: rgba(255, 255, 255, 0.08); color: var(--muted);
+}
+.card-kind:empty { display: none; }
+.card-kind.again { background: rgba(255, 77, 109, 0.16); color: #FF8FA3; }
+.card-kind.review { background: rgba(245, 185, 66, 0.14); color: #F5C766; }
+.card-word {
+  margin: auto 0 0; padding-top: 18px;
+  font-size: clamp(2.5rem, 9vw, 4.25rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.card-back { width: 100%; max-width: 560px; animation: reveal 0.22s ease-out; }
+.card-back[hidden] { display: none; }
+.card-meaning { margin: 0; font-size: 1.0625rem; line-height: 1.55; color: var(--text); }
+.card-meaning.missing { color: var(--muted); font-size: 0.9375rem; }
+.card-note { margin: 6px 0 0; color: #FFD9DF; font-size: 0.8438rem; }
+.card-note:empty { display: none; }
+.card-wikt { display: inline-block; margin-top: 10px; color: #FF8FA3; font-size: 0.7812rem; }
+.card-wikt[hidden] { display: none; }
+.card:not(.done):has(.card-back[hidden]) { cursor: pointer; }
+.card:focus { outline: none; }
+.card:focus-visible { outline: 2px solid var(--crimson); outline-offset: 3px; }
+@keyframes reveal { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+.card-flip {
+  margin-top: auto; height: 36px; padding: 0 16px; border-radius: 9px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); color: var(--text); font: 500 0.8125rem var(--ui);
+}
+.card-flip:hover { border-color: rgba(220, 20, 60, 0.6); }
+.card-flip[hidden] { display: none; }
+.cards-page kbd { margin-left: 6px; font-size: 0.6875rem; padding: 1px 5px; }
+
+.card.done .card-word { font-size: clamp(1.5rem, 5vw, 2rem); }
+
+/* ── Answers ── */
+.answers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+.ans {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 14px 8px 12px; border-radius: 14px; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--line); color: var(--text); font: 600 0.875rem var(--ui);
+  transition: transform 100ms ease-out, background 0.15s, border-color 0.15s;
+}
+.ans:active { transform: scale(0.97); }
+.ans:disabled { opacity: 0.4; cursor: not-allowed; }
+.ans svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.ans-q { height: 30px; font: 700 1.75rem/30px var(--ui); }
+.ans-label { font-size: 0.8125rem; }
+.ans kbd { margin: 0; }
+.ans.never { color: #FF8FA3; }
+.ans.heard { color: #F5C766; }
+.ans.known { color: #6BE3A8; }
+.ans .ans-label { color: var(--text); }
+.ans.never:hover, .ans.never[aria-pressed="true"] { background: rgba(255, 77, 109, 0.14); border-color: rgba(255, 77, 109, 0.6); }
+.ans.heard:hover, .ans.heard[aria-pressed="true"] { background: rgba(245, 185, 66, 0.12); border-color: rgba(245, 185, 66, 0.6); }
+.ans.known:hover, .ans.known[aria-pressed="true"] { background: rgba(61, 214, 140, 0.12); border-color: rgba(61, 214, 140, 0.6); }
+.ans:focus-visible, .card-flip:focus-visible, .goto :focus-visible, .cards-page button:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
+
+.next-row { display: flex; justify-content: center; margin-top: 12px; }
+.next-row[hidden] { display: none; }
+
+.keys { margin: 14px 0 0; color: var(--dim); font-size: 0.75rem; text-align: center; }
+.keys b { color: var(--muted); font-family: var(--mono); font-weight: 500; }
+
+/* ── Shared buttons, modals, toast (as on the Player page) ── */
+.cards-page button.primary, .modal button.primary {
+  height: 36px; padding: 0 16px; border-radius: 9px; cursor: pointer;
+  background: var(--deep-red); color: #fff; border: 1px solid rgba(255, 255, 255, 0.14); font: 600 0.8125rem var(--ui);
+}
+.cards-page button.primary:hover { background: #B3152A; }
+.modal-actions button:not(.primary) {
+  height: 36px; padding: 0 14px; border-radius: 9px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); color: var(--text); font: 500 0.8125rem var(--ui);
+}
+button.link { padding: 0; border: 0; background: none; color: #FF8FA3; font: inherit; text-decoration: underline; cursor: pointer; }
+button.link:disabled { color: var(--dim); text-decoration: none; cursor: default; }
+
+.modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgba(5, 5, 9, 0.6); backdrop-filter: blur(4px); }
+.modal[hidden] { display: none; }
+.modal-card {
+  position: relative; width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto;
+  padding: 22px 24px; border-radius: 16px;
+  background: linear-gradient(160deg, rgba(34, 22, 28, 0.96), rgba(16, 16, 22, 0.97));
+  border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+}
+.modal-card h2 { margin: 0 40px 6px 0; font-size: 1.25rem; }
+.modal fieldset { margin: 14px 0 0; padding: 4px 14px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.modal legend { padding: 0 6px; color: var(--crimson-text); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.check { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 0.875rem; cursor: pointer; }
+.check input { accent-color: var(--crimson); width: 16px; height: 16px; }
+.form-error { margin: 12px 0 0; color: #FF6B81; font-size: 0.8125rem; line-height: 1.45; }
+.form-error:empty { display: none; }
+.modal-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.muted { color: var(--muted); line-height: 1.5; }
+.small { font-size: 0.7812rem; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50;
+  display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 32px); padding: 10px 14px; border-radius: 12px;
+  background: rgba(22, 22, 30, 0.95); border: 1px solid var(--line); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); font-size: 0.8438rem;
+}
+.toast[hidden] { display: none; }
+.toast button {
+  height: 28px; padding: 0 10px; border-radius: 8px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid var(--line); color: var(--text); font: 500 0.7812rem var(--ui);
+}
+
+.credit { max-width: 760px; margin: 0 auto; padding: 0 16px 24px; color: var(--dim); font-size: 0.75rem; line-height: 1.55; }
+.credit a { color: var(--muted); }
+
+@media (max-width: 860px) {
+  .cards-page .hud { flex-wrap: wrap; }
+  .cards-page .hud .actions { margin-left: auto; }
+  .action-file { padding: 0 9px; font-size: 0.75rem; }
+}
+@media (max-width: 520px) {
+  .card { min-height: 260px; padding: 18px 16px 16px; }
+  .ans { padding: 12px 4px 10px; }
+  .ans-label { font-size: 0.75rem; }
+  .goto { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-back { animation: none; }
+  .bar span { transition: none; }
+}
