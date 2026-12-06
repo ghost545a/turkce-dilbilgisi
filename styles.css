@@ -310,6 +310,11 @@ li.open .dict-detail { display: block; }
 }
 body.drawer-open .brand-name { display: none; }
 @media (max-width: 860px) { .brand-name { display: none; } }
+/* Four views fit a phone only without the BETA badges. */
+@media (max-width: 600px) {
+  .views sup { display: none; }
+  .views a { padding: 4px 8px; }
+}
 
 /* ───────────── Shared: drawers under the top bar, scrim, pressed states ───────────── */
 

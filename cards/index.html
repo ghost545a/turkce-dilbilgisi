@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0D0D12">
+  <title>Türkçe Dilbilgisi — Cards</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="cards.css">
+</head>
+<body class="cards-page" data-view="cards">
+  <header class="hud">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span class="brand-name">Türkçe Dilbilgisi</span>
+      <nav class="views" aria-label="Views">
+        <a href="../main/">Map</a>
+        <a href="../by-level/">By Level <sup>BETA</sup></a>
+        <a href="../player/">Player <sup>BETA</sup></a>
+        <a href="../cards/" aria-current="page">Cards <sup>BETA</sup></a>
+      </nav>
+    </div>
+    <div class="actions">
+      <button id="btn-save" type="button" title="Save your progress to a JSON file (S)">Save</button>
+      <label class="action-file" title="Load progress from a JSON file (L)">Load<input id="in-load" type="file" accept=".json,application/json"></label>
+      <button id="btn-anki" type="button" class="accent" title="Export cards for Anki">Anki</button>
+    </div>
+  </header>
+
+  <main class="cards-layout">
+    <section class="strip" aria-label="Progress">
+      <div class="stats">
+        <span class="stat"><span class="stat-label">Next new word</span> <b id="st-next">#1</b></span>
+        <span class="stat"><span class="stat-label">Due</span> <b id="st-due">0</b></span>
+        <span class="stat never" title="Never known"><span class="dot" aria-hidden="true"></span><span class="sr">Never known</span> <b id="st-never">0</b></span>
+        <span class="stat heard" title="Heard it before"><span class="dot" aria-hidden="true"></span><span class="sr">Heard it before</span> <b id="st-heard">0</b></span>
+        <span class="stat known" title="I understand"><span class="dot" aria-hidden="true"></span><span class="sr">I understand</span> <b id="st-known">0</b></span>
+      </div>
+      <form id="goto" class="goto">
+        <label for="in-goto">Go to rank</label>
+        <input id="in-goto" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="500">
+        <button type="submit">Go</button>
+      </form>
+      <div class="bar" role="progressbar" aria-label="Words of the list seen" aria-valuemin="0" aria-valuemax="100" id="bar"><span id="bar-fill"></span></div>
+    </section>
+
+    <section class="deck" aria-label="Flashcard">
+      <article id="card" class="card" tabindex="-1" aria-live="polite">
+        <div class="card-meta">
+          <span id="card-rank" class="card-rank"></span>
+          <span id="card-kind" class="card-kind"></span>
+          <span id="card-count" class="card-count"></span>
+        </div>
+        <div id="card-word" class="card-word" lang="tr">…</div>
+        <div id="card-back" class="card-back" hidden>
+          <p id="card-meaning" class="card-meaning"></p>
+          <p id="card-note" class="card-note"></p>
+          <a id="card-wikt" class="card-wikt" href="#" target="_blank" rel="noopener">Wiktionary entry ↗</a>
+        </div>
+        <button id="btn-flip" class="card-flip" type="button">Show meaning <kbd>Space</kbd></button>
+      </article>
+
+      <div id="answers" class="answers" role="group" aria-label="How well do you know this word?">
+        <button type="button" class="ans never" data-rating="never">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          <span class="ans-label">Never known</span><kbd>1</kbd>
+        </button>
+        <button type="button" class="ans heard" data-rating="heard">
+          <span class="ans-q" aria-hidden="true">?</span>
+          <span class="ans-label">Heard it before</span><kbd>2</kbd>
+        </button>
+        <button type="button" class="ans known" data-rating="known">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+          <span class="ans-label">I understand</span><kbd>3</kbd>
+        </button>
+      </div>
+      <div id="next-row" class="next-row" hidden>
+        <button id="btn-next" type="button" class="primary">Next word <kbd>Space</kbd></button>
+      </div>
+
+      <p class="keys">
+        <b>1</b> ✗ <b>2</b> ? <b>3</b> ✓ · <b>Space</b> show meaning / next · <b>Z</b>
+        <button id="btn-undo" type="button" class="link" disabled>undo</button>
+      </p>
+    </section>
+  </main>
+
+  <footer class="credit">
+    Word list: <a href="https://en.wiktionary.org/wiki/Wiktionary:Frequency_lists/Turkish_WordList_10K" target="_blank" rel="noopener">Wiktionary Turkish frequency list</a> (10,000 words counted in film subtitles), CC BY-SA 4.0.
+    Meanings: the <a href="https://kaikki.org/dictionary/Turkish/" target="_blank" rel="noopener">kaikki.org</a> extract of English Wiktionary, CC BY-SA 4.0.
+    Your progress stays in this browser; use Save to keep a copy.
+  </footer>
+
+  <!-- Replace progress with a loaded file -->
+  <div id="load-dialog" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="load-title">
+    <div class="modal-card">
+      <button type="button" class="inspector-close" data-close aria-label="Close">×</button>
+      <h2 id="load-title">Replace your progress?</h2>
+      <p id="load-text" class="muted"></p>
+      <div class="modal-actions">
+        <button id="btn-load-confirm" type="button" class="primary">Replace</button>
+        <button type="button" data-close>Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export for Anki -->
+  <div id="anki-dialog" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="anki-title">
+    <form id="anki-form" class="modal-card">
+      <button type="button" class="inspector-close" data-close aria-label="Close">×</button>
+      <h2 id="anki-title">Export for Anki</h2>
+      <p class="muted">Downloads a text file that Anki imports directly: Turkish on the front, English on the back, and your answer as a tag.</p>
+      <fieldset>
+        <legend>Words to include</legend>
+        <label class="check"><input type="checkbox" name="never" checked> ✗ Never known <span id="anki-n-never" class="muted"></span></label>
+        <label class="check"><input type="checkbox" name="heard" checked> ? Heard it before <span id="anki-n-heard" class="muted"></span></label>
+        <label class="check"><input type="checkbox" name="known"> ✓ I understand <span id="anki-n-known" class="muted"></span></label>
+      </fieldset>
+      <p class="muted small">In Anki choose <b>File → Import</b>, pick the file, and press Import. The deck is called <b>Turkish 10K</b>. Every card has a fixed ID, so importing a newer export later does not add copies.</p>
+      <p id="anki-error" class="form-error" role="alert"></p>
+      <div class="modal-actions">
+        <button type="submit" class="primary">Download for Anki</button>
+        <button type="button" data-close>Cancel</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast" class="toast" hidden role="status"><span id="toast-text"></span><button id="toast-action" type="button" hidden></button></div>
+
+  <script type="module" src="cards.js"></script>
+</body>
+</html>
