@@ -200,7 +200,8 @@ function answer(rating) {
     c.interval = kind === 'review' && c.interval > 1 ? Math.max(2, Math.round(c.interval * 1.2)) : 1;
     if (kind !== 'again') state.queue.push({ rank, at: state.answered + 1 + HEARD_GAP });
   } else {
-    c.interval = !old ? KNOWN_NEW_DAYS : kind === 'again' ? 1 : Math.max(3, Math.round(c.interval * 2.5));
+    // Back again in the same sitting: keep the interval the ✗ / ? answer set.
+    c.interval = !old ? KNOWN_NEW_DAYS : kind === 'again' ? Math.max(1, c.interval) : Math.max(3, Math.round(c.interval * 2.5));
   }
   c.rating = rating;
   c.reps++;
