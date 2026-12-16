@@ -5,10 +5,12 @@ import init, { PlayerDictionary, parse_dual_srt } from '../pkg/turkish_grammar_m
 import { setupAutoSubs } from './autosubs.js';
 import { AudioVisual } from './visual.js';
 import { Drawer, Modal, Materialise, trackHudHeight } from '../ui.js';
+import { LANGUAGES, getLanguage, isRtl, languageName } from './languages.js';
 
 const $ = (id) => document.getElementById(id);
 const VOCAB_KEY = 'trlearn.vocabulary';
 const AUTOSAVE_KEY = 'trlearn.autosave';
+const LANG_KEY = 'trlearn.lang';
 const SAMPLE = { video: 'samples/sample_video.mp4', tr: 'samples/sample_tr.srt', en: 'samples/sample_en.srt' };
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -132,6 +134,8 @@ const state = {
   source: null,       // { kind: 'url'|'file'|'youtube', url, file, name, key }
   subLinks: { tr: '', en: '' }, // links (for sharing), when subtitles came from links
   cues: [],
+  lang: storageGet(LANG_KEY, 'en'), // the translation the learner chose
+  langs: [],          // translations present in the open lesson ('en' first)
   active: -1,
   words: storageGet(VOCAB_KEY, []),
   dict: null,
@@ -219,9 +223,53 @@ async function openMedia(source) {
   document.dispatchEvent(new CustomEvent('lesson-media', { detail: source }));
 }
 
+// ───────────────────────────── translation languages ─────────────────────────────
+
+function markLang(node, code) {
+  node.lang = code;
+  node.dir = isRtl(code) ? 'rtl' : 'ltr';
+}
+
+/** Translations that at least one cue has: English first, then the others in list order. */
+function refreshLangs() {
+  const have = new Set();
+  for (const c of state.cues) {
+    if (c.en) have.add('en');
+    for (const [code, text] of Object.entries(c.x || {})) if (text) have.add(code);
+  }
+  state.langs = ['en', ...LANGUAGES.map((l) => l.code)].filter((code) => have.has(code));
+  const sel = $('sel-lang');
+  sel.replaceChildren(...state.langs.map((code) => {
+    const o = el('option', '', code === 'en' ? 'English' : `${languageName(code)} · ${getLanguage(code).native}`);
+    o.value = code;
+    return o;
+  }));
+  $('lang-pick').hidden = state.langs.length < 2;
+  sel.value = activeLang();
+}
+
+/** The chosen translation, or the first one the lesson has. */
+function activeLang() {
+  return state.langs.includes(state.lang) ? state.lang : (state.langs[0] || 'en');
+}
+
+function cueText(cue) {
+  const l = activeLang();
+  return l === 'en' ? cue.en : (cue.x?.[l] || '');
+}
+
+export function showLanguage(code) {
+  state.lang = code;
+  storageSet(LANG_KEY, code);
+  refreshLangs();
+  renderTranscript();
+  renderStage(state.active);
+}
+
 export function setCues(cues, warnings = []) {
   state.cues = cues;
   state.active = -1;
+  refreshLangs();
   visual.setCues(cues);
   visual.setActive(-1);
   renderTranscript();
@@ -241,7 +289,7 @@ async function readSub(file, link, label) {
   return '';
 }
 
-async function openLesson({ videoLink, videoFile, trLink, trFile, enLink, enFile }) {
+async function openLesson({ videoLink, videoFile, trLink, trFile, enLink, enFile, enLang = 'en' }) {
   let source;
   if (videoFile) {
     source = { kind: 'file', file: videoFile, name: videoFile.name, key: videoFile.name };
@@ -257,12 +305,15 @@ async function openLesson({ videoLink, videoFile, trLink, trFile, enLink, enFile
   }
 
   // Read subtitles before touching the player, so a bad file leaves the old lesson intact.
-  const [trText, enText] = await Promise.all([readSub(trFile, trLink, 'Turkish'), readSub(enFile, enLink, 'English')]);
-  if (!trText && enText) throw new Error('Add the Turkish subtitles too (the English file alone cannot be studied).');
+  const transName = languageName(enLang);
+  const [trText, enText] = await Promise.all([readSub(trFile, trLink, 'Turkish'), readSub(enFile, enLink, transName)]);
+  if (!trText && enText) throw new Error(`Add the Turkish subtitles too (the ${transName} file alone cannot be studied).`);
   let parsed = null;
   if (trText) {
     parsed = JSON.parse(parse_dual_srt(trText, enText));
     if (!parsed.ok) throw new Error(parsed.error);
+    // The parser calls the second file "en"; for another language it is stored as a translation.
+    if (enLang !== 'en') parsed.cues.forEach((c) => { c.x = { [enLang]: c.en }; c.en = ''; });
   }
 
   try {
@@ -271,12 +322,15 @@ async function openLesson({ videoLink, videoFile, trLink, trFile, enLink, enFile
     resetPlayer();
     throw e;
   }
-  state.subLinks = { tr: trFile ? '' : (trLink || ''), en: enFile ? '' : (enLink || '') };
-  if (parsed) setCues(parsed.cues, parsed.warnings);
+  state.subLinks = { tr: trFile ? '' : (trLink || ''), en: enFile ? '' : (enLink || ''), lang: enLang };
+  if (parsed) {
+    setCues(parsed.cues, parsed.warnings);
+    if (enLang !== 'en' && enText) showLanguage(enLang);
+  }
   else {
     setCues([]);
     toast(source.kind === 'youtube'
-      ? 'No subtitles yet. Add Turkish and English .srt files with Open.'
+      ? 'No subtitles yet. Add Turkish and translation .srt files with Open.'
       : 'No subtitles yet. Add .srt files with Open, or create them with Auto subtitles.', null, null, 7000);
   }
   updateButtons();
@@ -326,6 +380,7 @@ function renderStage(i) {
   const tr = $('sub-tr'), en = $('sub-en');
   tr.replaceChildren();
   en.textContent = '';
+  markLang(en, activeLang());
   if (i < 0) return;
   const cue = state.cues[i];
   const saved = savedSet();
@@ -339,7 +394,7 @@ function renderStage(i) {
     b.addEventListener('click', () => lookUp(token, cue, b));
     tr.append(b);
   });
-  en.textContent = cue.en;
+  en.textContent = cueText(cue);
 }
 
 function renderTranscript() {
@@ -349,7 +404,8 @@ function renderTranscript() {
     const b = el('button');
     b.type = 'button';
     const tr = el('span', 't-tr', cue.tr); tr.lang = 'tr';
-    b.append(el('span', 't-time', fmtTime(cue.start)), tr, el('span', 't-en', cue.en));
+    const tx = el('span', 't-en', cueText(cue)); markLang(tx, activeLang());
+    b.append(el('span', 't-time', fmtTime(cue.start)), tr, tx);
     b.addEventListener('click', () => { if (state.media) { state.media.seek(cue.start + 0.01); state.media.play(); } });
     li.append(b);
     li.dataset.i = i;
@@ -446,6 +502,7 @@ async function lookUp(token, cue, button) {
     english_translation: found.translation,
     target_sentence: cue.tr,
     english_sentence: cue.en,
+    ...(activeLang() !== 'en' && cue.x?.[activeLang()] ? { translations: { [activeLang()]: cue.x[activeLang()] } } : {}),
     timestamp: cue.start,
     word_note: found.note,
     source_media: state.source?.key || '',
@@ -564,6 +621,11 @@ function renderWords() {
       li.append(s);
     }
     if (w.english_sentence) li.append(el('div', 'w-en', w.english_sentence));
+    for (const [code, text] of Object.entries(w.translations || {})) {
+      const t = el('div', 'w-en', text);
+      markLang(t, code);
+      li.append(t);
+    }
     if (w.source_media) li.append(el('div', 'w-source', w.source_media));
     const actions = el('div', 'w-actions');
     const rp = el('button', '', 'Replay'); rp.type = 'button'; rp.addEventListener('click', () => replay(w));
@@ -593,6 +655,8 @@ function importWords(text) {
       english_translation: String(w.english_translation || ''),
       target_sentence: String(w.target_sentence || ''),
       english_sentence: String(w.english_sentence || ''),
+      ...(w.translations && typeof w.translations === 'object' && !Array.isArray(w.translations)
+        ? { translations: Object.fromEntries(Object.entries(w.translations).map(([k, v]) => [String(k), String(v)])) } : {}),
       timestamp: Number(w.timestamp) || 0,
       word_note: String(w.word_note || ''),
       source_media: String(w.source_media || ''),
@@ -614,7 +678,10 @@ function shareUrl() {
   if (isSample) { u.searchParams.set('sample', '1'); return u.href; }
   u.searchParams.set('v', src.url);
   if (state.subLinks.tr) u.searchParams.set('tr', state.subLinks.tr);
-  if (state.subLinks.en) u.searchParams.set('en', state.subLinks.en);
+  if (state.subLinks.en) {
+    u.searchParams.set('en', state.subLinks.en);
+    if (state.subLinks.lang && state.subLinks.lang !== 'en') u.searchParams.set('lang', state.subLinks.lang);
+  }
   return u.href;
 }
 
@@ -629,6 +696,13 @@ function bindFileName(inputId, labelId) {
 
 function bindOpenDialog() {
   ['in-video-file', 'in-tr-file', 'in-en-file'].forEach((id) => bindFileName(id, `${id}-name`));
+  const langSel = $('in-en-lang');
+  for (const [code, label] of [['en', 'English'], ...LANGUAGES.map((l) => [l.code, `${l.name} · ${l.native}`])]) {
+    const o = el('option', '', label);
+    o.value = code;
+    langSel.append(o);
+  }
+  $('sel-lang').addEventListener('change', (e) => showLanguage(e.target.value));
   $('open-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const err = $('open-error');
@@ -644,6 +718,7 @@ function bindOpenDialog() {
         trFile: $('in-tr-file').files[0],
         enLink: $('in-en').value.trim(),
         enFile: $('in-en-file').files[0],
+        enLang: $('in-en-lang').value,
       });
       closeModal('open-dialog');
     } catch (ex) {
@@ -745,9 +820,11 @@ async function openFromQuery() {
   if (q.get('sample')) return openSample();
   const v = q.get('v');
   if (!v) return;
+  const enLang = getLanguage(q.get('lang') || 'en') ? (q.get('lang') || 'en') : 'en';
   try {
-    await openLesson({ videoLink: v, trLink: q.get('tr') || '', enLink: q.get('en') || '' });
+    await openLesson({ videoLink: v, trLink: q.get('tr') || '', enLink: q.get('en') || '', enLang });
   } catch (e) {
+    $('in-en-lang').value = enLang;
     $('in-video').value = v;
     $('in-tr').value = q.get('tr') || '';
     $('in-en').value = q.get('en') || '';
@@ -781,6 +858,7 @@ async function main() {
     download,
     openModal,
     onSubLinksCleared: () => { state.subLinks = { tr: '', en: '' }; },
+    showLanguage,
   });
   // A timer rather than requestAnimationFrame, so subtitles keep up even
   // when the browser stops painting (background tab, covered window).
