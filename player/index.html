@@ -164,7 +164,8 @@
         <label class="field">
           <span>Translation engine <small>(for languages other than English)</small></span>
           <select id="mt-engine">
-            <option value="auto" selected>Automatic — Chrome's built-in translator, else a small model</option>
+            <option value="chrome">Chrome's built-in translator (free, on this device)</option>
+            <option value="auto" selected>Automatic — built-in translator if there is one, else a small model</option>
             <option value="light">Small models only — about 75 MB per language</option>
             <option value="nllb">Best quality (NLLB) — about 0.9 GB, slow</option>
           </select>

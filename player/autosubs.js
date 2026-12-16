@@ -81,8 +81,17 @@ export function setupAutoSubs(ctx) {
     label.append(input, name, hint);
     langBox.append(label);
   }
-  try { $('mt-engine').value = localStorage.getItem(ENGINE_KEY) || 'auto'; } catch { /* default */ }
-  const engineChoice = () => $('mt-engine').value;
+  // Chrome/Edge: default to the built-in translator. Other browsers have none, so the
+  // option is removed and "Automatic" (small models) is the default. Nothing is translated
+  // until the visitor ticks a language.
+  const hasChromeTranslator = 'Translator' in self;
+  if (!hasChromeTranslator) $('mt-engine').querySelector('option[value="chrome"]')?.remove();
+  const defaultEngine = hasChromeTranslator ? 'chrome' : 'auto';
+  let savedEngine = null;
+  try { savedEngine = localStorage.getItem(ENGINE_KEY); } catch { /* default */ }
+  $('mt-engine').value = [...$('mt-engine').options].some((o) => o.value === savedEngine) ? savedEngine : defaultEngine;
+  // "chrome" behaves like "auto" (built-in first, a small model only if Chrome lacks the pair).
+  const engineChoice = () => ($('mt-engine').value === 'chrome' ? 'auto' : $('mt-engine').value);
   const canTranslate = (l) => mode() === 'api' || (engineChoice() === 'nllb') || Boolean(l.opus) || (engineChoice() === 'auto' && chromeAvail.get(l.code));
   function refreshLangs() {
     const api = mode() === 'api', engine = engineChoice();
@@ -113,7 +122,7 @@ export function setupAutoSubs(ctx) {
     try { localStorage.setItem(LANGS_KEY, JSON.stringify([...langBox.querySelectorAll('input:checked')].map((i) => i.value))); } catch { /* storage blocked */ }
   });
   $('mt-engine').addEventListener('change', () => {
-    try { localStorage.setItem(ENGINE_KEY, engineChoice()); } catch { /* storage blocked */ }
+    try { localStorage.setItem(ENGINE_KEY, $('mt-engine').value); } catch { /* storage blocked */ }
     refreshLangs();
   });
   document.querySelectorAll('input[name="auto-mode"]').forEach((r) => r.addEventListener('change', refreshLangs));
