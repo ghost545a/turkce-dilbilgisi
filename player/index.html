@@ -150,7 +150,7 @@
         <label class="field">
           <span>Speech model</span>
           <select id="asr-model">
-            <optgroup label="Turkish-only (seda) — any computer, no punctuation">
+            <optgroup label="Turkish-only (seda) — any computer">
               <option value="seda-v0.2" selected>Seda — 15 % word errors in our test · 71 MB</option>
               <option value="seda-tiny">Seda tiny — 21 % · 7 MB · fastest</option>
             </optgroup>
@@ -159,6 +159,10 @@
               <option value="turbo">Whisper Turbo — 9 % · about 540 MB · needs a graphics card, slow</option>
             </optgroup>
           </select>
+        </label>
+        <label class="check" id="format-row">
+          <input type="checkbox" id="asr-format" checked>
+          <span>Add punctuation, capital letters and digits <small class="lang-hint" style="margin:0 0 0 6px">about 29 MB, once</small></span>
         </label>
         <p class="muted small" id="device-info"></p>
         <label class="field">
@@ -235,7 +239,7 @@
   <footer class="credit">
     Dictionary: English Wiktionary via <a href="https://kaikki.org/dictionary/Turkish/" target="_blank" rel="noopener">kaikki.org</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.
     Web version of the <a href="https://github.com/ghost545a/trlearn-player" target="_blank" rel="noopener">TRLearn desktop player</a>.
-    Turkish speech models: <a href="https://huggingface.co/atasoglu/seda-v0.2" target="_blank" rel="noopener">seda</a> by atasoglu (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>), run with <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">sherpa-onnx</a> (Apache-2.0); Whisper (MIT), opus-mt-tr-en and opus-mt-en-* (Apache-2.0) with Transformers.js. Optional best-quality translation: <a href="https://huggingface.co/Xenova/nllb-200-distilled-600M" target="_blank" rel="noopener">NLLB-200</a> by Meta (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a>, non-commercial use only).
+    Turkish speech models: <a href="https://huggingface.co/atasoglu/seda-v0.2" target="_blank" rel="noopener">seda</a> by atasoglu (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>), run with <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">sherpa-onnx</a> (Apache-2.0); punctuation by the seda formatter (CC BY-SA 4.0, built on turkish-small-bert-uncased, MIT) with ONNX Runtime Web (MIT); Whisper (MIT), opus-mt-tr-en and opus-mt-en-* (Apache-2.0) with Transformers.js. Optional best-quality translation: <a href="https://huggingface.co/Xenova/nllb-200-distilled-600M" target="_blank" rel="noopener">NLLB-200</a> by Meta (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a>, non-commercial use only).
   </footer>
 
   <div id="status" class="status hidden"></div>

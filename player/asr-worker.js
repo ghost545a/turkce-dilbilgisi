@@ -95,7 +95,7 @@ async function translate({ lines }) {
   for (let i = 0; i < lines.length; i += BATCH) {
     const batch = lines.slice(i, i + BATCH);
     const res = await mt(batch, { max_new_tokens: 256 });
-    for (const r of Array.isArray(res) ? res : [res]) out.push(r.translation_text || '');
+    for (const r of Array.isArray(res) ? res : [res]) out.push(fixIcelandic(r.translation_text || ''));
     post({ type: 'mt', done: Math.min(lines.length, i + BATCH), total: lines.length });
   }
   return out;
@@ -119,6 +119,11 @@ async function loadMtx(engine, lang) {
   mtx = await pipeline('translation', id, { dtype: 'q8', progress_callback: progressFor('mtx') });
   mtxKey = key;
   return mtx;
+}
+
+/** The Turkish→English model writes Turkish ş/Ş as Icelandic þ/Þ ("Ayþe"). */
+function fixIcelandic(text) {
+  return text.replaceAll('þ', 'ş').replaceAll('Þ', 'Ş');
 }
 
 /** The small models sometimes add a stray full stop ("estás?." / "hermoso.."). A real "..." stays. */

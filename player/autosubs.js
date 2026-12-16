@@ -9,6 +9,7 @@ const $ = (id) => document.getElementById(id);
 const API_KEY = 'trlearn.api';
 const LANGS_KEY = 'trlearn.autolangs';
 const ENGINE_KEY = 'trlearn.mtengine';
+const FORMAT_KEY = 'trlearn.autoformat';
 
 const PROVIDERS = {
   openai: {
@@ -127,6 +128,15 @@ export function setupAutoSubs(ctx) {
   });
   document.querySelectorAll('input[name="auto-mode"]').forEach((r) => r.addEventListener('change', refreshLangs));
   refreshLangs();
+
+  // Punctuation for the seda models (Whisper writes its own).
+  try { $('asr-format').checked = localStorage.getItem(FORMAT_KEY) !== '0'; } catch { /* default on */ }
+  $('asr-format').addEventListener('change', () => {
+    try { localStorage.setItem(FORMAT_KEY, $('asr-format').checked ? '1' : '0'); } catch { /* storage blocked */ }
+  });
+  const syncFormatRow = () => { $('format-row').hidden = !$('asr-model').value.startsWith('seda'); };
+  $('asr-model').addEventListener('change', syncFormatRow);
+  syncFormatRow();
 
   const hasGpu = 'gpu' in navigator;
   if (!hasGpu) {
@@ -267,6 +277,26 @@ export function setupAutoSubs(ctx) {
         }
         segments = tidySegments(segments, totalSec);
         if (!segments.length) throw new Error('No Turkish speech was recognised in this video.');
+        if (model.startsWith('seda') && $('asr-format').checked) {
+          // Only the text changes; every line keeps its start and end time.
+          // If the model cannot be loaded the plain text is kept.
+          let fmtWorker = null;
+          try {
+            fmtWorker = new Worker(new URL('./format-worker.js', import.meta.url), { type: 'module' });
+            const stop = job.cancel;
+            job.cancel = () => { stop(); fmtWorker?.terminate(); };
+            const onDownload = downloadTracker(setProgress, 0.8, 0.82, 'Downloading the punctuation model…');
+            setProgress(0.8, 'Adding punctuation…');
+            const res = await workerCall(fmtWorker, { type: 'format', lines: segments.map((s) => s.text) }, [], (d) => {
+              if (d.type === 'download') onDownload(d);
+              else if (d.type === 'format') setProgress(0.82, `Adding punctuation… ${d.done} of ${d.total} lines`);
+            });
+            if (res.lines.length === segments.length) segments = segments.map((s, i) => ({ ...s, text: res.lines[i] || s.text }));
+          } catch (e) {
+            if (abort.signal.aborted) throw new Cancelled();
+            failed.push(`punctuation could not be added (${e.message.replace(/\.$/, '')})`);
+          } finally { fmtWorker?.terminate(); }
+        }
         const lines = segments.map((s) => s.text);
 
         // Chrome's translator for one language, or null when it is not there / not ready in time.
