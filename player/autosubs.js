@@ -1,10 +1,15 @@
-// Automatic subtitles: Turkish speech → timed Turkish lines → English.
-// Runs on the visitor's device (Whisper + opus-mt or Chrome's translator) or,
-// with the visitor's own API key, through OpenAI, Groq or Qwen.
+// Automatic subtitles: Turkish speech → timed Turkish lines → English and,
+// if chosen, other languages. Runs on the visitor's device (Whisper or seda for
+// the speech; Chrome's translator, small opus-mt models or NLLB for the
+// translation) or, with the visitor's own API key, through OpenAI, Groq or Qwen.
 import { RATE, splitAtQuiet, speechPieces, encodeWav, tidySegments, toSrt, decodeAudio } from './audio-utils.js';
+import { LANGUAGES, getLanguage, languageName } from './languages.js';
 
 const $ = (id) => document.getElementById(id);
 const API_KEY = 'trlearn.api';
+const LANGS_KEY = 'trlearn.autolangs';
+const ENGINE_KEY = 'trlearn.mtengine';
+const FORMAT_KEY = 'trlearn.autoformat';
 
 const PROVIDERS = {
   openai: {
@@ -58,6 +63,81 @@ export function setupAutoSubs(ctx) {
   }));
   const mode = () => document.querySelector('input[name="auto-mode"]:checked').value;
 
+  // ── languages ──
+  const chromeAvail = new Map(); // code -> true when Chrome's built-in translator can do Turkish → code
+  const langBox = $('auto-langs');
+  const savedLangs = (() => { try { return JSON.parse(localStorage.getItem(LANGS_KEY)) || []; } catch { return []; } })();
+  for (const l of LANGUAGES) {
+    const label = document.createElement('label');
+    label.className = 'check lang';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = l.code;
+    input.checked = savedLangs.includes(l.code);
+    const name = document.createElement('span');
+    name.textContent = `${l.name} · ${l.native}`;
+    name.lang = l.code;
+    const hint = document.createElement('small');
+    hint.className = 'lang-hint';
+    label.append(input, name, hint);
+    langBox.append(label);
+  }
+  // Chrome/Edge: default to the built-in translator. Other browsers have none, so the
+  // option is removed and "Automatic" (small models) is the default. Nothing is translated
+  // until the visitor ticks a language.
+  const hasChromeTranslator = 'Translator' in self;
+  if (!hasChromeTranslator) $('mt-engine').querySelector('option[value="chrome"]')?.remove();
+  const defaultEngine = hasChromeTranslator ? 'chrome' : 'auto';
+  let savedEngine = null;
+  try { savedEngine = localStorage.getItem(ENGINE_KEY); } catch { /* default */ }
+  $('mt-engine').value = [...$('mt-engine').options].some((o) => o.value === savedEngine) ? savedEngine : defaultEngine;
+  // "chrome" behaves like "auto" (built-in first, a small model only if Chrome lacks the pair).
+  const engineChoice = () => ($('mt-engine').value === 'chrome' ? 'auto' : $('mt-engine').value);
+  const canTranslate = (l) => mode() === 'api' || (engineChoice() === 'nllb') || Boolean(l.opus) || (engineChoice() === 'auto' && chromeAvail.get(l.code));
+  function refreshLangs() {
+    const api = mode() === 'api', engine = engineChoice();
+    $('nllb-note').hidden = api || engine !== 'nllb';
+    langBox.querySelectorAll('label').forEach((label, k) => {
+      const l = LANGUAGES[k];
+      const input = label.querySelector('input');
+      const chrome = !api && engine === 'auto' && chromeAvail.get(l.code);
+      input.disabled = !canTranslate(l);
+      label.querySelector('.lang-hint').textContent = api ? '' : chrome ? 'built into this browser'
+        : engine === 'nllb' ? 'NLLB' : l.opus ? 'small model' : 'needs NLLB or an API key';
+      label.classList.toggle('off', input.disabled);
+    });
+  }
+  async function probeChrome() {
+    if (!('Translator' in self) || probeChrome.done) return;
+    probeChrome.done = true;
+    await Promise.all(LANGUAGES.map(async (l) => {
+      try {
+        const a = await withTimeout(self.Translator.availability({ sourceLanguage: 'tr', targetLanguage: l.code }), 5000);
+        if (a && a !== 'unavailable') chromeAvail.set(l.code, true);
+      } catch { /* this pair is not supported */ }
+    }));
+    refreshLangs();
+  }
+  const chosenLangs = () => [...langBox.querySelectorAll('input:checked:not(:disabled)')].map((i) => i.value);
+  langBox.addEventListener('change', () => {
+    try { localStorage.setItem(LANGS_KEY, JSON.stringify([...langBox.querySelectorAll('input:checked')].map((i) => i.value))); } catch { /* storage blocked */ }
+  });
+  $('mt-engine').addEventListener('change', () => {
+    try { localStorage.setItem(ENGINE_KEY, $('mt-engine').value); } catch { /* storage blocked */ }
+    refreshLangs();
+  });
+  document.querySelectorAll('input[name="auto-mode"]').forEach((r) => r.addEventListener('change', refreshLangs));
+  refreshLangs();
+
+  // Punctuation for the seda models (Whisper writes its own).
+  try { $('asr-format').checked = localStorage.getItem(FORMAT_KEY) !== '0'; } catch { /* default on */ }
+  $('asr-format').addEventListener('change', () => {
+    try { localStorage.setItem(FORMAT_KEY, $('asr-format').checked ? '1' : '0'); } catch { /* storage blocked */ }
+  });
+  const syncFormatRow = () => { $('format-row').hidden = !$('asr-model').value.startsWith('seda'); };
+  $('asr-model').addEventListener('change', syncFormatRow);
+  syncFormatRow();
+
   const hasGpu = 'gpu' in navigator;
   if (!hasGpu) {
     const turbo = document.querySelector('#asr-model option[value="turbo"]');
@@ -82,6 +162,8 @@ export function setupAutoSubs(ctx) {
   }
   $('btn-auto').addEventListener('click', () => {
     refreshDialog();
+    refreshLangs();
+    probeChrome();
     ctx.openModal('auto-dialog');
   });
   document.addEventListener('lesson-media', () => {
@@ -127,35 +209,43 @@ export function setupAutoSubs(ctx) {
     }
 
     const abort = new AbortController();
-    let worker = null, speechWorker = null, translator = null;
+    let worker = null, speechWorker = null;
+    const translators = new Map(); // language code -> Chrome Translator
+    const destroyTranslators = () => { for (const t of translators.values()) t.destroy?.(); translators.clear(); };
     job = {
       cancel() {
         abort.abort();
         worker?.terminate();
         speechWorker?.terminate();
-        translator?.destroy?.();
+        destroyTranslators();
       },
     };
     $('auto-start').hidden = true;
     $('auto-cancel').hidden = false;
 
+    const engine = engineChoice();
+    const targets = chosenLangs();
+
     // Chrome's on-device translator must be created while the click still counts
-    // as a user action, so it is requested before any long work starts.
+    // as a user action, so one per language is requested before any long work starts.
     // Some browsers expose the API but never answer; those fall back to the
-    // downloadable model after a time limit.
-    let translatorReady = null;
-    let translatorProgress = null;
+    // downloadable models after a time limit.
+    const translatorReady = new Map();
+    const translatorProgress = new Map();
     if (runMode === 'device' && 'Translator' in self) {
-      translatorReady = (async () => {
-        const opts = { sourceLanguage: 'tr', targetLanguage: 'en' };
-        const availability = await withTimeout(self.Translator.availability(opts), 5000);
-        if (!availability || availability === 'unavailable') return null;
-        translator = await self.Translator.create({
-          ...opts,
-          monitor(m) { m.addEventListener('downloadprogress', (e) => { translatorProgress = e.loaded; }); },
-        });
-        return translator;
-      })().catch(() => null);
+      for (const code of ['en', ...(engine === 'auto' ? targets : [])]) {
+        translatorReady.set(code, (async () => {
+          const opts = { sourceLanguage: 'tr', targetLanguage: code };
+          const availability = await withTimeout(self.Translator.availability(opts), 5000);
+          if (!availability || availability === 'unavailable') return null;
+          const t = await self.Translator.create({
+            ...opts,
+            monitor(m) { m.addEventListener('downloadprogress', (e) => { translatorProgress.set(code, e.loaded); }); },
+          });
+          translators.set(code, t);
+          return t;
+        })().catch(() => null));
+      }
     }
 
     try {
@@ -165,6 +255,12 @@ export function setupAutoSubs(ctx) {
       if (totalSec < 0.5) throw new Error('This video has no audio to transcribe.');
 
       let segments, english;
+      const x = {};          // language code -> translated lines
+      const failed = [];     // "Arabic: reason"
+      const steps = 1 + targets.length;
+      let step = 0;
+      const base = runMode === 'device' ? 0.8 : 0.72;
+      const range = () => [base + (1 - base) * (step / steps), base + (1 - base) * ((step + 1) / steps)];
       if (runMode === 'device') {
         const model = $('asr-model').value;
         if (model.startsWith('seda')) {
@@ -181,32 +277,103 @@ export function setupAutoSubs(ctx) {
         }
         segments = tidySegments(segments, totalSec);
         if (!segments.length) throw new Error('No Turkish speech was recognised in this video.');
-        const lines = segments.map((s) => s.text);
-        let t = null;
-        if (translatorReady) {
-          setProgress(0.8, "Preparing Chrome's built-in Turkish–English translator…");
-          const ticker = setInterval(() => {
-            if (translatorProgress !== null) setProgress(0.8, `Downloading Chrome's Turkish–English translator… ${Math.round(translatorProgress * 100)}%`);
-          }, 500);
-          // Give a running language-pack download longer than a browser that never answers.
-          t = await withTimeout(translatorReady, 20000).then((v) => v ?? (translatorProgress !== null ? withTimeout(translatorReady, 180000) : null));
-          clearInterval(ticker);
+        if (model.startsWith('seda') && $('asr-format').checked) {
+          // Only the text changes; every line keeps its start and end time.
+          // If the model cannot be loaded the plain text is kept.
+          let fmtWorker = null;
+          try {
+            fmtWorker = new Worker(new URL('./format-worker.js', import.meta.url), { type: 'module' });
+            const stop = job.cancel;
+            job.cancel = () => { stop(); fmtWorker?.terminate(); };
+            const onDownload = downloadTracker(setProgress, 0.8, 0.82, 'Downloading the punctuation model…');
+            setProgress(0.8, 'Adding punctuation…');
+            const res = await workerCall(fmtWorker, { type: 'format', lines: segments.map((s) => s.text) }, [], (d) => {
+              if (d.type === 'download') onDownload(d);
+              else if (d.type === 'format') setProgress(0.82, `Adding punctuation… ${d.done} of ${d.total} lines`);
+            });
+            if (res.lines.length === segments.length) segments = segments.map((s, i) => ({ ...s, text: res.lines[i] || s.text }));
+          } catch (e) {
+            if (abort.signal.aborted) throw new Cancelled();
+            failed.push(`punctuation could not be added (${e.message.replace(/\.$/, '')})`);
+          } finally { fmtWorker?.terminate(); }
         }
-        english = t
-          ? await chromeTranslate(t, lines, setProgress, abort.signal)
-          : await deviceTranslate(worker, lines, setProgress);
+        const lines = segments.map((s) => s.text);
+
+        // Chrome's translator for one language, or null when it is not there / not ready in time.
+        const chromeFor = async (code) => {
+          const ready = translatorReady.get(code);
+          if (!ready) return null;
+          const name = languageName(code);
+          setProgress(range()[0], `Preparing Chrome's built-in translator (${name})…`);
+          const ticker = setInterval(() => {
+            const p = translatorProgress.get(code);
+            if (p !== undefined) setProgress(range()[0], `Downloading Chrome's ${name} translator… ${Math.round(p * 100)}%`);
+          }, 500);
+          try {
+            // Give a running language-pack download longer than a browser that never answers.
+            return await withTimeout(ready, 20000).then((v) => v ?? (translatorProgress.has(code) ? withTimeout(ready, 180000) : null));
+          } finally { clearInterval(ticker); }
+        };
+
+        const tEn = await chromeFor('en');
+        english = tEn
+          ? await chromeTranslate(tEn, lines, setProgress, abort.signal, range(), 'English')
+          : await deviceTranslate(worker, lines, setProgress, range());
+
+        for (const code of targets) {
+          step++;
+          if (abort.signal.aborted) throw new Cancelled();
+          const lang = getLanguage(code);
+          try {
+            const t = engine === 'auto' ? await chromeFor(code) : null;
+            if (t) {
+              x[code] = await chromeTranslate(t, lines, setProgress, abort.signal, range(), lang.name);
+            } else if (engine === 'nllb') {
+              try {
+                x[code] = await deviceTranslateTo(worker, lines, { lang: code, engine: 'nllb', nllb: lang.nllb }, setProgress, range(), lang.name);
+              } catch (e) {
+                if (!lang.opus) throw e;
+                // The big model did not fit (memory) or could not be downloaded: use the small one.
+                x[code] = await deviceTranslateTo(worker, english, { lang: code, engine: 'light', prefix: lang.prefix }, setProgress, range(), lang.name);
+                failed.push(`${lang.name}: NLLB failed (${e.message}), so the small model was used`);
+              }
+            } else if (lang.opus) {
+              x[code] = await deviceTranslateTo(worker, english, { lang: code, engine: 'light', prefix: lang.prefix }, setProgress, range(), lang.name);
+            } else {
+              throw new Error('no small on-device model exists for it; choose "Best quality (NLLB)" or use your own API key');
+            }
+          } catch (e) {
+            if (e instanceof Cancelled) throw e;
+            failed.push(`${lang.name}: ${e.message || e}`);
+          }
+        }
       } else {
         segments = tidySegments(await apiTranscribe(api, audio, setProgress, abort.signal), totalSec);
         if (!segments.length) throw new Error('No Turkish speech was recognised in this video.');
-        english = await apiTranslate(api, segments.map((s) => s.text), setProgress, abort.signal);
+        const texts = segments.map((s) => s.text);
+        english = await apiTranslate(api, texts, setProgress, abort.signal, 'English', range());
+        for (const code of targets) {
+          step++;
+          try { x[code] = await apiTranslate(api, texts, setProgress, abort.signal, languageName(code), range()); }
+          catch (e) { if (e instanceof Cancelled || abort.signal.aborted) throw e; failed.push(`${languageName(code)}: ${e.message || e}`); }
+        }
       }
 
-      const cues = segments.map((s, i) => ({ id: i + 1, start: s.start, end: s.end, tr: s.text, en: english[i] || '' }));
-      result = { cues, name: (src.name || 'lesson').replace(/\.[^.]+$/, '') };
+      const done = Object.keys(x);
+      const cues = segments.map((s, i) => {
+        const cue = { id: i + 1, start: s.start, end: s.end, tr: s.text, en: english[i] || '' };
+        if (done.length) cue.x = Object.fromEntries(done.map((code) => [code, x[code][i] || '']));
+        return cue;
+      });
+      result = { cues, name: (src.name || 'lesson').replace(/\.[^.]+$/, ''), langs: done };
       ctx.setCues(cues);
       ctx.onSubLinksCleared();
+      if (done.length) ctx.showLanguage?.(done[0]);
       setProgress(1, 'Done.');
-      $('auto-summary').textContent = `Created ${cues.length} subtitle line${cues.length === 1 ? '' : 's'} for ${fmtDuration(totalSec)} of audio. They are loaded in the player now; download them to keep them.`;
+      const langText = done.length ? ` in English and ${done.map(languageName).join(', ')}` : '';
+      $('auto-summary').textContent = `Created ${cues.length} subtitle line${cues.length === 1 ? '' : 's'}${langText} for ${fmtDuration(totalSec)} of audio. They are loaded in the player now; download them to keep them.`
+        + (failed.length ? `\nNot everything worked: ${failed.join('; ')}.` : '');
+      renderDownloads(result);
       $('auto-done').hidden = false;
       finish();
     } catch (e) {
@@ -214,7 +381,7 @@ export function setupAutoSubs(ctx) {
     } finally {
       worker?.terminate();
       speechWorker?.terminate();
-      translator?.destroy?.();
+      destroyTranslators();
     }
   });
 
@@ -225,8 +392,21 @@ export function setupAutoSubs(ctx) {
     finish(new Cancelled());
   });
 
-  $('dl-tr').addEventListener('click', () => result && ctx.download(`${result.name}_tr.srt`, toSrt(result.cues, 'tr')));
-  $('dl-en').addEventListener('click', () => result && ctx.download(`${result.name}_en.srt`, toSrt(result.cues, 'en')));
+  function renderDownloads(r) {
+    const box = $('auto-downloads');
+    const add = (label, suffix, field, lang) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `Download ${label} .srt`;
+      b.addEventListener('click', () => ctx.download(`${r.name}_${suffix}.srt`,
+        toSrt(lang ? r.cues.map((c) => ({ ...c, v: c.x?.[lang] })) : r.cues, lang ? 'v' : field)));
+      box.append(b);
+    };
+    box.replaceChildren();
+    add('Turkish', 'tr', 'tr');
+    add('English', 'en', 'en');
+    for (const code of r.langs) add(languageName(code), code, null, code);
+  }
 }
 
 /** Resolves to the promise's value, or `null` if it takes longer than `ms`. */
@@ -307,22 +487,36 @@ async function sedaTranscribe(worker, audio, size, setProgress) {
   return result.segments;
 }
 
-async function deviceTranslate(worker, lines, setProgress) {
-  const onDownload = downloadTracker(setProgress, 0.8, 0.88, 'Downloading the translation model…');
-  setProgress(0.8, 'Loading the translation model…');
+async function deviceTranslate(worker, lines, setProgress, [from, to] = [0.8, 1]) {
+  const mid = from + (to - from) * 0.4;
+  const onDownload = downloadTracker(setProgress, from, mid, 'Downloading the translation model…');
+  setProgress(from, 'Loading the translation model…');
   const result = await workerCall(worker, { type: 'mt', lines }, [], (d) => {
     if (d.type === 'download' && d.stage === 'mt') onDownload(d);
-    else if (d.type === 'mt') setProgress(0.88 + 0.12 * (d.done / d.total), `Translating… ${d.done} of ${d.total} lines`);
+    else if (d.type === 'mt') setProgress(mid + (to - mid) * (d.done / d.total), `Translating into English… ${d.done} of ${d.total} lines`);
   });
   return result.lines;
 }
 
-async function chromeTranslate(translator, lines, setProgress, signal) {
+/** Another language on the device: engine 'light' (small English→language model) or 'nllb' (direct, large). */
+async function deviceTranslateTo(worker, lines, opts, setProgress, [from, to], name) {
+  const big = opts.engine === 'nllb';
+  const mid = from + (to - from) * (big ? 0.5 : 0.35);
+  const onDownload = downloadTracker(setProgress, from, mid, `Downloading the ${name} ${big ? 'NLLB model (large)' : 'translation model'}…`);
+  setProgress(from, `Loading the ${name} translation model…`);
+  const result = await workerCall(worker, { type: 'mtx', lines, ...opts }, [], (d) => {
+    if (d.type === 'download' && d.stage === 'mtx') onDownload(d);
+    else if (d.type === 'mtx') setProgress(mid + (to - mid) * (d.done / Math.max(1, d.total)), `Translating into ${name}… ${d.done} of ${d.total} lines`);
+  });
+  return result.lines;
+}
+
+async function chromeTranslate(translator, lines, setProgress, signal, [from, to] = [0.8, 1], name = 'English') {
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     if (signal.aborted) throw new Cancelled();
     try { out.push(await translator.translate(lines[i])); } catch { out.push(''); }
-    setProgress(0.8 + 0.2 * ((i + 1) / lines.length), `Translating with Chrome's built-in translator… ${i + 1} of ${lines.length}`);
+    setProgress(from + (to - from) * ((i + 1) / lines.length), `Translating into ${name} with Chrome's built-in translator… ${i + 1} of ${lines.length}`);
   }
   return out;
 }
@@ -400,11 +594,11 @@ function blobToDataUrl(blob) {
   });
 }
 
-const SYSTEM_PROMPT = 'You translate Turkish video subtitles into natural, faithful English for language learners. '
-  + 'You receive JSON {"lines": [...]} and reply with JSON {"lines": [...]} containing exactly one English line for each Turkish line, in the same order. '
+const systemPrompt = (language) => `You translate Turkish video subtitles into natural, faithful ${language} for language learners. `
+  + `You receive JSON {"lines": [...]} and reply with JSON {"lines": [...]} containing exactly one ${language} line for each Turkish line, in the same order. `
   + 'Never merge, split, skip or explain lines.';
 
-async function apiTranslate(api, lines, setProgress, signal) {
+async function apiTranslate(api, lines, setProgress, signal, language = 'English', [from, to] = [0.72, 1]) {
   const out = new Array(lines.length).fill('');
   const BATCH = 40;
   const ask = async (batch) => {
@@ -415,7 +609,7 @@ async function apiTranslate(api, lines, setProgress, signal) {
         model: api.chat,
         temperature: 0.2,
         response_format: { type: 'json_object' },
-        messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: JSON.stringify({ lines: batch }) }],
+        messages: [{ role: 'system', content: systemPrompt(language) }, { role: 'user', content: JSON.stringify({ lines: batch }) }],
       }),
     }, signal);
     const text = json.choices?.[0]?.message?.content || '';
@@ -426,7 +620,7 @@ async function apiTranslate(api, lines, setProgress, signal) {
   };
   for (let i = 0; i < lines.length; i += BATCH) {
     const batch = lines.slice(i, i + BATCH);
-    setProgress(0.72 + 0.28 * (i / lines.length), `Translating with ${api.name}… ${i} of ${lines.length} lines`);
+    setProgress(from + (to - from) * (i / lines.length), `Translating into ${language} with ${api.name}… ${i} of ${lines.length} lines`);
     let got = await ask(batch);
     if (!got || got.length !== batch.length) {
       // The model did not keep the line count; fall back to one line at a time.

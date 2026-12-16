@@ -95,8 +95,58 @@ async function translate({ lines }) {
   for (let i = 0; i < lines.length; i += BATCH) {
     const batch = lines.slice(i, i + BATCH);
     const res = await mt(batch, { max_new_tokens: 256 });
-    for (const r of Array.isArray(res) ? res : [res]) out.push(r.translation_text || '');
+    for (const r of Array.isArray(res) ? res : [res]) out.push(fixIcelandic(r.translation_text || ''));
     post({ type: 'mt', done: Math.min(lines.length, i + BATCH), total: lines.length });
+  }
+  return out;
+}
+
+// Other target languages. 'light' translates English lines with a small
+// Helsinki-NLP model (opus-mt-en-<lang>); 'nllb' translates the Turkish lines
+// directly with Meta's NLLB-200 (about 0.9 GB, so slow and memory-hungry).
+const NLLB = 'Xenova/nllb-200-distilled-600M';
+let mtx = null, mtxKey = '';
+
+async function loadMtx(engine, lang) {
+  const key = engine === 'nllb' ? 'nllb' : `light:${lang}`; // NLLB is one model for every language
+  if (mtx && mtxKey === key) return mtx;
+  // Free the previous model before loading the next; two copies of NLLB do not fit in memory.
+  const old = mtx;
+  mtx = null;
+  mtxKey = '';
+  try { await old?.dispose?.(); } catch { /* already released */ }
+  const id = engine === 'nllb' ? NLLB : `Xenova/opus-mt-en-${lang}`;
+  mtx = await pipeline('translation', id, { dtype: 'q8', progress_callback: progressFor('mtx') });
+  mtxKey = key;
+  return mtx;
+}
+
+/** The Turkish→English model writes Turkish ş/Ş as Icelandic þ/Þ ("Ayþe"). */
+function fixIcelandic(text) {
+  return text.replaceAll('þ', 'ş').replaceAll('Þ', 'Ş');
+}
+
+/** The small models sometimes add a stray full stop ("estás?." / "hermoso.."). A real "..." stays. */
+function tidyLine(text) {
+  return text.trim().replace(/([?!])\.$/, '$1').replace(/([^.])\.\.$/, '$1.');
+}
+
+async function translateTo({ lines, lang, engine, nllb, prefix }) {
+  const model = await loadMtx(engine, lang);
+  const out = new Array(lines.length).fill('');
+  const todo = lines.map((text, i) => ({ text: text.trim(), i })).filter((l) => l.text);
+  // NLLB must run one line at a time: in a padded batch it does not stop at the
+  // end of the sentence and appends junk in other languages (tested). That makes
+  // it slow, about 2-3 s per line on a processor.
+  const BATCH = engine === 'nllb' ? 1 : 8;
+  post({ type: 'mtx', done: 0, total: todo.length });
+  for (let b = 0; b < todo.length; b += BATCH) {
+    const batch = todo.slice(b, b + BATCH);
+    const input = batch.map((l) => (engine === 'nllb' ? l.text : (prefix || '') + l.text));
+    const opts = engine === 'nllb' ? { src_lang: 'tur_Latn', tgt_lang: nllb, max_new_tokens: 256 } : { max_new_tokens: 256 };
+    const res = await model(input, opts);
+    (Array.isArray(res) ? res : [res]).forEach((r, k) => { out[batch[k].i] = tidyLine(r.translation_text || ''); });
+    post({ type: 'mtx', done: Math.min(todo.length, b + BATCH), total: todo.length });
   }
   return out;
 }
@@ -105,6 +155,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === 'asr') post({ type: 'asr-result', segments: await transcribe(data) });
     else if (data.type === 'mt') post({ type: 'mt-result', lines: await translate(data) });
+    else if (data.type === 'mtx') post({ type: 'mtx-result', lines: await translateTo(data) });
   } catch (e) {
     post({ type: 'error', message: e && e.message ? e.message : String(e) });
   }

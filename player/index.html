@@ -57,6 +57,9 @@
         <p id="sub-tr" class="sub-tr" lang="tr"></p>
         <p id="sub-en" class="sub-en"></p>
       </div>
+      <label id="lang-pick" class="lang-pick" hidden>Translation
+        <select id="sel-lang" aria-label="Translation language"></select>
+      </label>
 
       <div id="lookup" class="lookup" hidden role="dialog" aria-label="Word meaning">
         <button id="lookup-close" class="inspector-close" type="button" aria-label="Close">×</button>
@@ -110,7 +113,8 @@
             <label class="file small"><input id="in-tr-file" type="file" accept=".srt,.vtt,text/plain"><span>or choose a file</span><em id="in-tr-file-name"></em></label>
           </div>
           <div>
-            <label class="field"><span>English — link</span><input id="in-en" type="url" placeholder="https://…/lesson_en.srt" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>Translation — language</span><select id="in-en-lang"></select></label>
+            <label class="field"><span>Translation — link</span><input id="in-en" type="url" placeholder="https://…/lesson_en.srt" autocomplete="off" spellcheck="false"></label>
             <label class="file small"><input id="in-en-file" type="file" accept=".srt,.vtt,text/plain"><span>or choose a file</span><em id="in-en-file-name"></em></label>
           </div>
         </div>
@@ -129,7 +133,7 @@
     <div class="modal-card">
       <button type="button" class="inspector-close" data-close aria-label="Close">×</button>
       <h2 id="auto-title">Automatic subtitles <sup class="beta">BETA</sup></h2>
-      <p class="muted">Turns the Turkish speech in the open video into timed Turkish subtitles, then translates every line into English.</p>
+      <p class="muted">Turns the Turkish speech in the open video into timed Turkish subtitles, then translates every line into English and any other languages you choose.</p>
       <p id="auto-blocked" class="form-error" hidden></p>
 
       <div class="segmented" role="radiogroup" aria-label="Where to run">
@@ -137,11 +141,16 @@
         <label><input type="radio" name="auto-mode" value="api"><span>My API key <small>faster · paid by you</small></span></label>
       </div>
 
+      <fieldset class="auto-langs">
+        <legend>Translate into <small>(English is always included)</small></legend>
+        <div id="auto-langs" class="lang-grid"></div>
+      </fieldset>
+
       <div id="auto-device" class="auto-pane">
         <label class="field">
           <span>Speech model</span>
           <select id="asr-model">
-            <optgroup label="Turkish-only (seda) — any computer, no punctuation">
+            <optgroup label="Turkish-only (seda) — any computer">
               <option value="seda-v0.2" selected>Seda — 15 % word errors in our test · 71 MB</option>
               <option value="seda-tiny">Seda tiny — 21 % · 7 MB · fastest</option>
             </optgroup>
@@ -151,7 +160,21 @@
             </optgroup>
           </select>
         </label>
+        <label class="check" id="format-row">
+          <input type="checkbox" id="asr-format" checked>
+          <span>Add punctuation, capital letters and digits <small class="lang-hint" style="margin:0 0 0 6px">about 29 MB, once</small></span>
+        </label>
         <p class="muted small" id="device-info"></p>
+        <label class="field">
+          <span>Translation engine <small>(for languages other than English)</small></span>
+          <select id="mt-engine">
+            <option value="chrome">Chrome's built-in translator (free, on this device)</option>
+            <option value="auto" selected>Automatic — built-in translator if there is one, else a small model</option>
+            <option value="light">Small models only — about 75 MB per language</option>
+            <option value="nllb">Best quality (NLLB) — about 0.9 GB, slow</option>
+          </select>
+        </label>
+        <p id="nllb-note" class="muted small warn" hidden>NLLB downloads about 0.9 GB the first time and needs a lot of memory; Safari and phones may run out. It is slow without a graphics card. If it fails, a small model is used instead (where one exists). Model: Meta NLLB-200, CC BY-NC 4.0 (non-commercial use).</p>
         <p class="muted small">Word-error figures are from our test on 24 Turkish news-style clips (Google FLEURS); real videos vary. Models download once from Hugging Face and are normally cached by the browser. Nothing you play leaves this device.</p>
       </div>
 
@@ -183,10 +206,7 @@
 
       <div id="auto-done" class="auto-done" hidden>
         <p id="auto-summary"></p>
-        <div class="modal-actions">
-          <button id="dl-tr" type="button">Download Turkish .srt</button>
-          <button id="dl-en" type="button">Download English .srt</button>
-        </div>
+        <div id="auto-downloads" class="modal-actions"></div>
       </div>
 
       <p id="auto-error" class="form-error" role="alert"></p>
@@ -219,7 +239,7 @@
   <footer class="credit">
     Dictionary: English Wiktionary via <a href="https://kaikki.org/dictionary/Turkish/" target="_blank" rel="noopener">kaikki.org</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.
     Web version of the <a href="https://github.com/ghost545a/trlearn-player" target="_blank" rel="noopener">TRLearn desktop player</a>.
-    Turkish speech models: <a href="https://huggingface.co/atasoglu/seda-v0.2" target="_blank" rel="noopener">seda</a> by atasoglu (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>), run with <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">sherpa-onnx</a> (Apache-2.0); Whisper (MIT) and opus-mt-tr-en (Apache-2.0) with Transformers.js.
+    Turkish speech models: <a href="https://huggingface.co/atasoglu/seda-v0.2" target="_blank" rel="noopener">seda</a> by atasoglu (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>), run with <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">sherpa-onnx</a> (Apache-2.0); punctuation by the seda formatter (CC BY-SA 4.0, built on turkish-small-bert-uncased, MIT) with ONNX Runtime Web (MIT); Whisper (MIT), opus-mt-tr-en and opus-mt-en-* (Apache-2.0) with Transformers.js. Optional best-quality translation: <a href="https://huggingface.co/Xenova/nllb-200-distilled-600M" target="_blank" rel="noopener">NLLB-200</a> by Meta (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a>, non-commercial use only).
   </footer>
 
   <div id="status" class="status hidden"></div>
