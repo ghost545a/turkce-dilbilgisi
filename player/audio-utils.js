@@ -80,6 +80,52 @@ export function speechPieces(samples, rate, maxSec = 12, minPauseSec = 0.35) {
   return out.filter((p) => p.end - p.start > rate * 0.3);
 }
 
+/**
+ * Stretches of speech that each become one subtitle line: at most `maxSec`
+ * long, with stretches separated by short pauses joined, so a line reads (and
+ * translates) as a phrase rather than a fragment.
+ */
+export function subtitlePieces(samples, rate = RATE, maxSec = 8) {
+  const pieces = [];
+  for (const p of speechPieces(samples, rate, maxSec)) {
+    const last = pieces[pieces.length - 1];
+    if (last && p.start - last.end < 0.7 * rate && p.end - last.start <= maxSec * rate) last.end = p.end;
+    else pieces.push({ ...p });
+  }
+  return pieces;
+}
+
+/**
+ * Groups neighbouring pieces into windows of at most `maxSec` for the speech
+ * model, which is faster and more accurate on longer audio. A long pause
+ * starts a new window, so silence and music are not decoded.
+ */
+export function speechWindows(pieces, rate = RATE, maxSec = 20, maxPauseSec = 3) {
+  const windows = [];
+  for (const p of pieces) {
+    const w = windows[windows.length - 1];
+    if (w && p.end - w.start <= maxSec * rate && p.start - w.end <= maxPauseSec * rate) { w.end = p.end; w.pieces.push(p); }
+    else windows.push({ start: p.start, end: p.end, pieces: [p] });
+  }
+  return windows;
+}
+
+/** Shares the timed words of one decoded window among its pieces. */
+export function wordsToLines(words, window, rate = RATE, lagSec = 0) {
+  const lines = window.pieces.map((p) => ({ start: p.start / rate, end: p.end / rate, words: [] }));
+  let k = 0;
+  for (const w of words) {
+    const t = window.start / rate + w.time - lagSec;
+    while (k + 1 < lines.length && t >= lines[k + 1].start) k++;
+    lines[k].words.push(w.text);
+  }
+  // Spoken-form lowercase output: capitalise the start of each line.
+  return lines.filter((l) => l.words.length).map(({ start, end, words: ws }) => {
+    const text = ws.join(' ');
+    return { start, end, text: text.charAt(0).toLocaleUpperCase('tr') + text.slice(1) };
+  });
+}
+
 /** 16-bit PCM mono WAV. */
 export function encodeWav(samples, rate = RATE) {
   const buf = new ArrayBuffer(44 + samples.length * 2);

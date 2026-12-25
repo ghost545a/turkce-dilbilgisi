@@ -1,8 +1,10 @@
 // Automatic subtitles: Turkish speech → timed Turkish lines → English and,
 // if chosen, other languages. Runs on the visitor's device (Whisper or seda for
-// the speech; Chrome's translator, small opus-mt models or NLLB for the
-// translation) or, with the visitor's own API key, through OpenAI, Groq or Qwen.
+// the speech; Chrome's translator, Firefox's offline model, small opus-mt models
+// or NLLB for the translation) or, with the visitor's own API key, through
+// OpenAI, Groq or Qwen.
 import { RATE, splitAtQuiet, speechPieces, encodeWav, tidySegments, toSrt, decodeAudio } from './audio-utils.js';
+import { sedaTranscribe, isPhone } from './seda-pool.js';
 import { LANGUAGES, getLanguage, languageName } from './languages.js';
 
 const $ = (id) => document.getElementById(id);
@@ -167,6 +169,7 @@ export function setupAutoSubs(ctx) {
     ctx.openModal('auto-dialog');
   });
   document.addEventListener('lesson-media', () => {
+    if (job) { job.left = true; job.cancel(); } // its lines belong to the previous video
     result = null;
     $('auto-done').hidden = true;
     refreshDialog();
@@ -180,6 +183,7 @@ export function setupAutoSubs(ctx) {
 
   function finish(error) {
     job = null;
+    $('auto-live').hidden = true;
     $('auto-cancel').hidden = true;
     $('auto-start').hidden = false;
     refreshDialog();
@@ -209,17 +213,24 @@ export function setupAutoSubs(ctx) {
     }
 
     const abort = new AbortController();
-    let worker = null, speechWorker = null;
-    const translators = new Map(); // language code -> Chrome Translator
-    const destroyTranslators = () => { for (const t of translators.values()) t.destroy?.(); translators.clear(); };
-    job = {
-      cancel() {
-        abort.abort();
-        worker?.terminate();
-        speechWorker?.terminate();
-        destroyTranslators();
-      },
+    const workers = new Set();
+    const startWorker = (file) => {
+      abort.signal.throwIfAborted(); // a step that was waiting when the job was cancelled ends here
+      const w = new Worker(new URL(file, import.meta.url), { type: file === './mt-worker.js' ? 'classic' : 'module' });
+      workers.add(w);
+      return w;
     };
+    const stopWorker = (w) => { w?.terminate(); workers.delete(w); };
+    const translators = new Map(); // language code -> Chrome Translator
+    const release = () => {
+      for (const w of workers) w.terminate();
+      workers.clear();
+      for (const t of translators.values()) t.destroy?.();
+      translators.clear();
+    };
+    const thisJob = job = { left: false, cancel() { abort.abort(new Cancelled()); } };
+    // Stopped workers never answer, so cancelling ends the job through this promise.
+    const cancelled = new Promise((_, reject) => { abort.signal.addEventListener('abort', () => reject(abort.signal.reason)); });
     $('auto-start').hidden = true;
     $('auto-cancel').hidden = false;
 
@@ -229,7 +240,8 @@ export function setupAutoSubs(ctx) {
     // Chrome's on-device translator must be created while the click still counts
     // as a user action, so one per language is requested before any long work starts.
     // Some browsers expose the API but never answer; those fall back to the
-    // downloadable models after a time limit.
+    // downloadable models after a time limit, counted from the click.
+    const clicked = performance.now();
     const translatorReady = new Map();
     const translatorProgress = new Map();
     if (runMode === 'device' && 'Translator' in self) {
@@ -242,154 +254,263 @@ export function setupAutoSubs(ctx) {
             ...opts,
             monitor(m) { m.addEventListener('downloadprogress', (e) => { translatorProgress.set(code, e.loaded); }); },
           });
+          if (abort.signal.aborted) { t.destroy?.(); return null; }
           translators.set(code, t);
           return t;
         })().catch(() => null));
       }
     }
 
-    try {
+    // ── lines go to the player as soon as they are ready ──
+    const cues = [];
+    let earlier = null; // the subtitles the lesson had before, once they are replaced
+    const show = (lang) => {
+      if (abort.signal.aborted || !cues.length) return;
+      if (earlier) { ctx.updateCues([...cues], lang); return; }
+      earlier = ctx.getSubs();
+      ctx.setSubs({ cues: [...cues], links: { tr: '', en: '' } });
+      if (lang) ctx.updateCues([...cues], lang);
+      $('auto-live').hidden = false;
+    };
+    let showTimer = 0;
+    const showSoon = () => { showTimer ||= setTimeout(() => { showTimer = 0; show(); }, earlier ? 1000 : 0); };
+    const addLines = (segments, texts = segments.map((s) => s.text)) => segments.map((s, i) => {
+      const cue = { id: cues.length + 1, start: s.start, end: s.end, tr: texts[i], en: '' };
+      cues.push(cue);
+      return cue;
+    });
+
+    const x = [];       // finished other languages
+    const failed = [];  // "Arabic: reason"
+    let totalSec = 0;
+
+    async function run() {
       setProgress(0.01, 'Reading the audio of the video…');
       const audio = await decodeAudio(src, abort.signal);
-      const totalSec = audio.length / RATE;
+      abort.signal.throwIfAborted();
+      totalSec = audio.length / RATE;
       if (totalSec < 0.5) throw new Error('This video has no audio to transcribe.');
-
-      let segments, english;
-      const x = {};          // language code -> translated lines
-      const failed = [];     // "Arabic: reason"
       const steps = 1 + targets.length;
       let step = 0;
       const base = runMode === 'device' ? 0.8 : 0.72;
       const range = () => [base + (1 - base) * (step / steps), base + (1 - base) * ((step + 1) / steps)];
-      if (runMode === 'device') {
-        const model = $('asr-model').value;
-        if (model.startsWith('seda')) {
-          // Turkish-only seda models run in sherpa-onnx (a classic worker);
-          // translation still uses the Transformers.js worker.
-          speechWorker = new Worker(new URL('./seda-worker.js', import.meta.url));
-          segments = await sedaTranscribe(speechWorker, audio, model.replace('seda-', ''), setProgress);
-          speechWorker.terminate();
-          speechWorker = null;
-          worker = new Worker(new URL('./asr-worker.js', import.meta.url), { type: 'module' });
-        } else {
-          worker = new Worker(new URL('./asr-worker.js', import.meta.url), { type: 'module' });
-          segments = await deviceTranscribe(worker, audio, model, hasGpu, setProgress);
-        }
-        segments = tidySegments(segments, totalSec);
-        if (!segments.length) throw new Error('No Turkish speech was recognised in this video.');
-        if (model.startsWith('seda') && $('asr-format').checked) {
-          // Only the text changes; every line keeps its start and end time.
-          // If the model cannot be loaded the plain text is kept.
-          let fmtWorker = null;
-          try {
-            fmtWorker = new Worker(new URL('./format-worker.js', import.meta.url), { type: 'module' });
-            const stop = job.cancel;
-            job.cancel = () => { stop(); fmtWorker?.terminate(); };
-            const onDownload = downloadTracker(setProgress, 0.8, 0.82, 'Downloading the punctuation model…');
-            setProgress(0.8, 'Adding punctuation…');
-            const res = await workerCall(fmtWorker, { type: 'format', lines: segments.map((s) => s.text) }, [], (d) => {
-              if (d.type === 'download') onDownload(d);
-              else if (d.type === 'format') setProgress(0.82, `Adding punctuation… ${d.done} of ${d.total} lines`);
-            });
-            if (res.lines.length === segments.length) segments = segments.map((s, i) => ({ ...s, text: res.lines[i] || s.text }));
-          } catch (e) {
-            if (abort.signal.aborted) throw new Cancelled();
-            failed.push(`punctuation could not be added (${e.message.replace(/\.$/, '')})`);
-          } finally { fmtWorker?.terminate(); }
-        }
-        const lines = segments.map((s) => s.text);
 
-        // Chrome's translator for one language, or null when it is not there / not ready in time.
-        const chromeFor = async (code) => {
-          const ready = translatorReady.get(code);
-          if (!ready) return null;
-          const name = languageName(code);
-          setProgress(range()[0], `Preparing Chrome's built-in translator (${name})…`);
-          const ticker = setInterval(() => {
-            const p = translatorProgress.get(code);
-            if (p !== undefined) setProgress(range()[0], `Downloading Chrome's ${name} translator… ${Math.round(p * 100)}%`);
-          }, 500);
-          try {
-            // Give a running language-pack download longer than a browser that never answers.
-            return await withTimeout(ready, 20000).then((v) => v ?? (translatorProgress.has(code) ? withTimeout(ready, 180000) : null));
-          } finally { clearInterval(ticker); }
-        };
-
-        const tEn = await chromeFor('en');
-        english = tEn
-          ? await chromeTranslate(tEn, lines, setProgress, abort.signal, range(), 'English')
-          : await deviceTranslate(worker, lines, setProgress, range());
-
+      if (runMode === 'api') {
+        addLines(tidySegments(await apiTranscribe(api, audio, setProgress, abort.signal), totalSec));
+        if (!cues.length) throw new Error('No Turkish speech was recognised in this video.');
+        const texts = cues.map((c) => c.tr);
+        show();
+        (await apiTranslate(api, texts, setProgress, abort.signal, 'English', range())).forEach((t, i) => { cues[i].en = t; });
         for (const code of targets) {
           step++;
-          if (abort.signal.aborted) throw new Cancelled();
-          const lang = getLanguage(code);
-          try {
-            const t = engine === 'auto' ? await chromeFor(code) : null;
-            if (t) {
-              x[code] = await chromeTranslate(t, lines, setProgress, abort.signal, range(), lang.name);
-            } else if (engine === 'nllb') {
-              try {
-                x[code] = await deviceTranslateTo(worker, lines, { lang: code, engine: 'nllb', nllb: lang.nllb }, setProgress, range(), lang.name);
-              } catch (e) {
-                if (!lang.opus) throw e;
-                // The big model did not fit (memory) or could not be downloaded: use the small one.
-                x[code] = await deviceTranslateTo(worker, english, { lang: code, engine: 'light', prefix: lang.prefix }, setProgress, range(), lang.name);
-                failed.push(`${lang.name}: NLLB failed (${e.message}), so the small model was used`);
-              }
-            } else if (lang.opus) {
-              x[code] = await deviceTranslateTo(worker, english, { lang: code, engine: 'light', prefix: lang.prefix }, setProgress, range(), lang.name);
-            } else {
-              throw new Error('no small on-device model exists for it; choose "Best quality (NLLB)" or use your own API key');
-            }
-          } catch (e) {
-            if (e instanceof Cancelled) throw e;
-            failed.push(`${lang.name}: ${e.message || e}`);
-          }
+          show();
+          try { addLanguage(code, await apiTranslate(api, texts, setProgress, abort.signal, languageName(code), range())); }
+          catch (e) { if (abort.signal.aborted) throw e; failed.push(`${languageName(code)}: ${e.message || e}`); }
         }
-      } else {
-        segments = tidySegments(await apiTranscribe(api, audio, setProgress, abort.signal), totalSec);
-        if (!segments.length) throw new Error('No Turkish speech was recognised in this video.');
-        const texts = segments.map((s) => s.text);
-        english = await apiTranslate(api, texts, setProgress, abort.signal, 'English', range());
-        for (const code of targets) {
-          step++;
-          try { x[code] = await apiTranslate(api, texts, setProgress, abort.signal, languageName(code), range()); }
-          catch (e) { if (e instanceof Cancelled || abort.signal.aborted) throw e; failed.push(`${languageName(code)}: ${e.message || e}`); }
-        }
+        return;
       }
 
-      const done = Object.keys(x);
-      const cues = segments.map((s, i) => {
-        const cue = { id: i + 1, start: s.start, end: s.end, tr: s.text, en: english[i] || '' };
-        if (done.length) cue.x = Object.fromEntries(done.map((code) => [code, x[code][i] || '']));
-        return cue;
+      // Speech, punctuation and English run side by side: every few lines the
+      // speech model finishes go straight on to the next stage. On phones the
+      // later stages wait for the speech to end, to keep one model in memory.
+      const model = $('asr-model').value;
+      const seda = model.startsWith('seda');
+      let listening = true;
+      let speechOver;
+      const gate = isPhone() ? new Promise((resolve) => { speechOver = resolve; }) : Promise.resolve();
+      const behind = (fraction, text) => { if (!listening) setProgress(fraction, text); }; // the speech model has the progress bar first
+
+      // Chrome's translator for one language, or null when it is not there / not ready in time.
+      const chromeFor = async (code, progress) => {
+        const ready = translatorReady.get(code);
+        if (!ready) return null;
+        const name = languageName(code);
+        progress(range()[0], `Preparing Chrome's built-in translator (${name})…`);
+        const ticker = setInterval(() => {
+          const p = translatorProgress.get(code);
+          if (p !== undefined) progress(range()[0], `Downloading Chrome's ${name} translator… ${Math.round(p * 100)}%`);
+        }, 500);
+        try {
+          // Give a running language-pack download longer than a browser that never answers.
+          return await withTimeout(ready, Math.max(0, clicked + 20000 - performance.now()))
+            .then((v) => v ?? (translatorProgress.has(code) ? withTimeout(ready, 180000) : null));
+        } finally { clearInterval(ticker); }
+      };
+
+      // Punctuation (seda only). Only the text changes; every line keeps its
+      // times. If the model cannot be loaded the plain text is kept.
+      let formatter = null;
+      const punctuate = async (texts) => {
+        if (!formatter) return texts;
+        const onDownload = downloadTracker(behind, 0.8, 0.82, 'Downloading the punctuation model…');
+        try {
+          const res = await workerCall(formatter, { type: 'format', lines: texts }, [], (d) => {
+            if (d.type === 'download') onDownload(d);
+            else if (d.type === 'format') behind(0.82, 'Adding punctuation…');
+          });
+          return texts.map((t, i) => res.lines[i] || t);
+        } catch (e) {
+          stopWorker(formatter);
+          formatter = null;
+          failed.push(`punctuation could not be added (${e.message.replace(/\.$/, '')})`);
+          return texts;
+        }
+      };
+
+      // English: Chrome's translator, else Firefox's small model, else opus-mt.
+      let toEnglish = null;
+      const pickEnglish = async () => {
+        const chrome = await chromeFor('en', behind);
+        const onDownload = downloadTracker(behind, 0.82, 0.86, 'Downloading the translation model…');
+        const device = (file) => {
+          const w = startWorker(file);
+          return async (texts) => (await workerCall(w, { type: 'mt', lines: texts }, [], (d) => { if (d.type === 'download') onDownload(d); })).lines;
+        };
+        if (chrome) {
+          toEnglish = (texts) => chromeTranslate(chrome, texts, () => {}, abort.signal);
+          return;
+        }
+        try {
+          toEnglish = device('./mt-worker.js');
+          await toEnglish([]); // loads the model
+        } catch (e) {
+          console.warn('Firefox translation model unavailable, using opus-mt:', e);
+          toEnglish = device('./asr-worker.js');
+          await toEnglish([]);
+        }
+      };
+
+      const formatting = inOrder(), translating = inOrder();
+      if (seda && $('asr-format').checked) {
+        formatter = startWorker('./format-worker.js');
+        formatting(async () => { await gate; await punctuate([]); }); // loads the model
+      }
+      let englishError = null, translated = 0;
+      const english = (job) => translating(async () => {
+        if (englishError) return;
+        try { await job(); } catch (e) { if (abort.signal.aborted) throw e; englishError = e; }
       });
-      result = { cues, name: (src.name || 'lesson').replace(/\.[^.]+$/, ''), langs: done };
-      ctx.setCues(cues);
-      ctx.onSubLinksCleared();
-      if (done.length) ctx.showLanguage?.(done[0]);
-      setProgress(1, 'Done.');
-      const langText = done.length ? ` in English and ${done.map(languageName).join(', ')}` : '';
-      $('auto-summary').textContent = `Created ${cues.length} subtitle line${cues.length === 1 ? '' : 's'}${langText} for ${fmtDuration(totalSec)} of audio. They are loaded in the player now; download them to keep them.`
-        + (failed.length ? `\nNot everything worked: ${failed.join('; ')}.` : '');
+      english(async () => { await gate; await pickEnglish(); });
+
+      const heard = [];
+      let taken = 0;
+      const onLines = (segments) => {
+        heard.push(...segments);
+        const fresh = tidySegments(heard, totalSec).slice(taken);
+        taken += fresh.length;
+        if (!fresh.length) return;
+        formatting(async () => {
+          const added = addLines(fresh, await punctuate(fresh.map((s) => s.text)));
+          showSoon();
+          english(async () => {
+            const texts = await toEnglish(added.map((c) => c.tr));
+            added.forEach((c, i) => { c.en = texts[i] || ''; });
+            translated += added.length;
+            behind(range()[0] + (range()[1] - range()[0]) * (translated / taken), `Translating into English… ${translated} of ${taken} lines`);
+            showSoon();
+          });
+        });
+      };
+
+      if (seda) {
+        const onDownload = downloadTracker(setProgress, 0.02, 0.2, 'Downloading the Turkish speech model…');
+        setProgress(0.02, 'Loading the Turkish speech model…');
+        try {
+          await sedaTranscribe(audio, model.replace('seda-', ''), {
+            signal: abort.signal, onDownload, onLines,
+            onProgress: (done, total) => { if (done) setProgress(0.2 + 0.6 * (done / total), `Listening… part ${done} of ${total}${cues.length ? ` · ${cues.length} lines ready` : ''}`); },
+          });
+        } catch (e) { throw abort.signal.aborted ? e : new Error(friendlyModelError(e.message || String(e))); }
+      } else {
+        const w = startWorker('./asr-worker.js');
+        await deviceTranscribe(w, audio, model, hasGpu, setProgress, onLines);
+        stopWorker(w); // frees its memory before the translation models
+      }
+      listening = false;
+      speechOver?.();
+      if (!taken) throw new Error('No Turkish speech was recognised in this video.');
+      setProgress(0.8, 'Finishing the lines…');
+      await formatting();
+      stopWorker(formatter);
+      await translating();
+      if (englishError) failed.push(`English: ${englishError.message || englishError}`);
+      show();
+
+      const lines = cues.map((c) => c.tr);
+      let worker = null; // Transformers.js, for the languages that need it
+      const light = (code, lang) => {
+        if (englishError) throw new Error('it is translated from the English lines, which are missing');
+        return deviceTranslateTo(worker ??= startWorker('./asr-worker.js'), cues.map((c) => c.en), { lang: code, engine: 'light', prefix: lang.prefix }, setProgress, range(), lang.name);
+      };
+      for (const code of targets) {
+        step++;
+        const lang = getLanguage(code);
+        try {
+          const t = engine === 'auto' ? await chromeFor(code, setProgress) : null;
+          if (t) {
+            addLanguage(code, await chromeTranslate(t, lines, setProgress, abort.signal, range(), lang.name));
+          } else if (engine === 'nllb') {
+            try {
+              addLanguage(code, await deviceTranslateTo(worker ??= startWorker('./asr-worker.js'), lines, { lang: code, engine: 'nllb', nllb: lang.nllb }, setProgress, range(), lang.name));
+            } catch (e) {
+              if (!lang.opus) throw e;
+              // The big model did not fit (memory) or could not be downloaded: use the small one.
+              addLanguage(code, await light(code, lang));
+              failed.push(`${lang.name}: NLLB failed (${e.message}), so the small model was used`);
+            }
+          } else if (lang.opus) {
+            addLanguage(code, await light(code, lang));
+          } else {
+            throw new Error('no small on-device model exists for it; choose "Best quality (NLLB)" or use your own API key');
+          }
+          show();
+        } catch (e) {
+          if (abort.signal.aborted) throw e;
+          failed.push(`${lang.name}: ${e.message || e}`);
+        }
+      }
+    }
+    function addLanguage(code, texts) {
+      cues.forEach((c, i) => { c.x = { ...c.x, [code]: texts[i] || '' }; });
+      x.push(code);
+    }
+
+    const summarise = (text) => {
+      result = { cues: [...cues], name: (src.name || 'lesson').replace(/\.[^.]+$/, ''), langs: x };
+      $('auto-summary').textContent = text + (failed.length ? `\nNot everything worked: ${failed.map((f) => f.replace(/\.$/, '')).join('; ')}.` : '');
       renderDownloads(result);
       $('auto-done').hidden = false;
+    };
+    const count = () => `${cues.length} subtitle line${cues.length === 1 ? '' : 's'}`;
+
+    try {
+      const running = run();
+      running.catch(() => {}); // after a cancel nobody else listens to it
+      await Promise.race([running, cancelled]);
+      show(x[0]);
+      setProgress(1, 'Done.');
+      const langText = x.length ? ` in English and ${x.map(languageName).join(', ')}` : '';
+      summarise(`Created ${count()}${langText} for ${fmtDuration(totalSec)} of audio. They are loaded in the player now; download them to keep them.`);
+      if ($('auto-dialog').hidden) ctx.toast(`Your subtitles are ready: ${count()}.`, 'Download', () => ctx.openModal('auto-dialog'), 9000);
       finish();
     } catch (e) {
-      finish(abort.signal.aborted ? new Cancelled() : e);
+      const wasCancelled = abort.signal.aborted;
+      abort.abort(new Cancelled()); // stops whatever still runs after an error
+      if (thisJob.left) $('auto-status').textContent = '';
+      else if (earlier?.cues.length) ctx.setSubs(earlier); // the lesson's own subtitles come back
+      else if (earlier) {
+        ctx.updateCues([...cues]); // lines finished since the last refresh
+        summarise(`Stopped early. The first ${count()} ${cues.length === 1 ? 'is' : 'are'} in the player.`);
+      }
+      finish(wasCancelled ? new Cancelled() : e);
     } finally {
-      worker?.terminate();
-      speechWorker?.terminate();
-      destroyTranslators();
+      clearTimeout(showTimer);
+      release();
     }
   });
 
   $('auto-cancel').addEventListener('click', () => {
-    if (!job) return;
-    job.cancel();
-    $('auto-status').textContent = 'Cancelled.';
-    finish(new Cancelled());
+    job?.cancel();
   });
 
   function renderDownloads(r) {
@@ -404,7 +525,7 @@ export function setupAutoSubs(ctx) {
     };
     box.replaceChildren();
     add('Turkish', 'tr', 'tr');
-    add('English', 'en', 'en');
+    if (r.cues.some((c) => c.en)) add('English', 'en', 'en');
     for (const code of r.langs) add(languageName(code), code, null, code);
   }
 }
@@ -412,6 +533,22 @@ export function setupAutoSubs(ctx) {
 /** Resolves to the promise's value, or `null` if it takes longer than `ms`. */
 function withTimeout(promise, ms) {
   return Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+}
+
+/**
+ * Runs async jobs one after another, in the order they were added. Calling it
+ * without a job waits for all of them, including those added while waiting.
+ */
+function inOrder() {
+  let last = Promise.resolve();
+  return async (job) => {
+    if (job) {
+      last = last.then(job);
+      last.catch(() => {}); // reported to whoever waits
+      return;
+    }
+    for (let seen = null; seen !== last;) { seen = last; await last; }
+  };
 }
 
 function fmtDuration(sec) {
@@ -454,48 +591,20 @@ async function gpuHasF16() {
   try { const a = await navigator.gpu?.requestAdapter(); return Boolean(a && a.features.has('shader-f16')); } catch { return false; }
 }
 
-async function deviceTranscribe(worker, audio, size, webgpu, setProgress) {
+async function deviceTranscribe(worker, audio, size, webgpu, setProgress, onLines) {
   const f16 = webgpu && size === 'turbo' ? await gpuHasF16() : false;
   const onDownload = downloadTracker(setProgress, 0.02, 0.25, 'Downloading the speech model…');
   setProgress(0.02, 'Loading the speech model…');
   const copy = audio.slice(); // the decoded audio is cached and shared, so the worker gets a copy
-  const result = await workerCall(worker, { type: 'asr', audio: copy, size, webgpu, f16 }, [copy.buffer], (d) => {
+  let lines = 0;
+  await workerCall(worker, { type: 'asr', audio: copy, size, webgpu, f16 }, [copy.buffer], (d) => {
     if (d.type === 'download' && d.stage === 'asr') onDownload(d);
     else if (d.type === 'note') setProgress(0.25, d.text);
-    else if (d.type === 'asr') setProgress(0.25 + 0.55 * (d.done / d.total), `Listening… part ${Math.min(d.done + 1, d.total)} of ${d.total}${d.partial ? ` · ${d.partial} lines so far` : ''}`);
+    else if (d.type === 'asr') {
+      if (d.fresh?.length) { lines += d.fresh.length; onLines(d.fresh); }
+      setProgress(0.25 + 0.55 * (d.done / d.total), `Listening… part ${Math.min(d.done + 1, d.total)} of ${d.total}${lines ? ` · ${lines} lines so far` : ''}`);
+    }
   });
-  return result.segments;
-}
-
-async function sedaTranscribe(worker, audio, size, setProgress) {
-  const onDownload = downloadTracker(setProgress, 0.02, 0.2, 'Downloading the Turkish speech model…');
-  setProgress(0.02, 'Loading the Turkish speech model…');
-  // seda returns text without timings, so each stretch of speech between
-  // pauses is decoded on its own and becomes one subtitle line.
-  // Join stretches separated by short pauses into lines of up to 8 s, so
-  // each line reads (and translates) as a phrase rather than a fragment.
-  const pieces = [];
-  for (const p of speechPieces(audio, RATE, 8)) {
-    const last = pieces[pieces.length - 1];
-    if (last && p.start - last.end < 0.7 * RATE && p.end - last.start <= 8 * RATE) last.end = p.end;
-    else pieces.push({ ...p });
-  }
-  const result = await workerCall(worker, { type: 'asr', audio, pieces, size }, [], (d) => {
-    if (d.type === 'download') onDownload(d);
-    else if (d.type === 'asr') setProgress(0.2 + 0.6 * (d.done / d.total), `Listening… ${d.done} of ${d.total} stretches of speech${d.partial ? ` · ${d.partial} lines` : ''}`);
-  });
-  return result.segments;
-}
-
-async function deviceTranslate(worker, lines, setProgress, [from, to] = [0.8, 1]) {
-  const mid = from + (to - from) * 0.4;
-  const onDownload = downloadTracker(setProgress, from, mid, 'Downloading the translation model…');
-  setProgress(from, 'Loading the translation model…');
-  const result = await workerCall(worker, { type: 'mt', lines }, [], (d) => {
-    if (d.type === 'download' && d.stage === 'mt') onDownload(d);
-    else if (d.type === 'mt') setProgress(mid + (to - mid) * (d.done / d.total), `Translating into English… ${d.done} of ${d.total} lines`);
-  });
-  return result.lines;
 }
 
 /** Another language on the device: engine 'light' (small English→language model) or 'nllb' (direct, large). */

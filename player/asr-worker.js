@@ -1,9 +1,16 @@
 // On-device speech recognition (Whisper) and translation (opus-mt-tr-en),
 // run with Transformers.js in a worker so the page stays responsive.
-import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
 import { RATE, splitAtQuiet } from './audio-utils.js';
 
-env.allowLocalModels = false;
+// Two versions of Transformers.js on purpose. In our tests 4.3.2 ran Whisper
+// Turbo twice as fast as 3.8.1 with the same accuracy, but was slower with
+// Whisper Small. Turbo without 16-bit GPU floats was not tested on it.
+const VERSION = '3.8.1', TURBO_VERSION = '4.3.2';
+async function pipeline(version, ...args) {
+  const { pipeline: make, env } = await import(`https://cdn.jsdelivr.net/npm/@huggingface/transformers@${version}`);
+  env.allowLocalModels = false;
+  return make(...args);
+}
 
 const BLOCK_SEC = 120;
 let asr = null, asrKey = '';
@@ -42,7 +49,7 @@ async function loadAsr(size, webgpu, f16) {
       ? { device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' } }
       : { device: 'wasm', dtype: 'q8' };
   }
-  asr = await pipeline('automatic-speech-recognition', MODELS[size], {
+  asr = await pipeline(size === 'turbo' && f16 ? TURBO_VERSION : VERSION, 'automatic-speech-recognition', MODELS[size], {
     ...options,
     progress_callback: progressFor('asr'),
   });
@@ -63,6 +70,7 @@ async function transcribe({ audio, size, webgpu, f16 }) {
   const segments = [];
   post({ type: 'asr', done: 0, total: blocks.length });
   for (let b = 0; b < blocks.length; b++) {
+    const before = segments.length;
     const { start, end } = blocks[b];
     const offset = start / RATE;
     const out = await model(audio.subarray(start, end), {
@@ -80,14 +88,14 @@ async function transcribe({ audio, size, webgpu, f16 }) {
         text: c.text,
       });
     }
-    post({ type: 'asr', done: b + 1, total: blocks.length, partial: segments.length });
+    post({ type: 'asr', done: b + 1, total: blocks.length, fresh: segments.slice(before) });
   }
   return segments;
 }
 
 async function translate({ lines }) {
   if (!mt) {
-    mt = await pipeline('translation', 'Xenova/opus-mt-tr-en', { dtype: 'q8', progress_callback: progressFor('mt') });
+    mt = await pipeline(VERSION, 'translation', 'Xenova/opus-mt-tr-en', { dtype: 'q8', progress_callback: progressFor('mt') });
   }
   const out = [];
   const BATCH = 8;
@@ -116,7 +124,7 @@ async function loadMtx(engine, lang) {
   mtxKey = '';
   try { await old?.dispose?.(); } catch { /* already released */ }
   const id = engine === 'nllb' ? NLLB : `Xenova/opus-mt-en-${lang}`;
-  mtx = await pipeline('translation', id, { dtype: 'q8', progress_callback: progressFor('mtx') });
+  mtx = await pipeline(VERSION, 'translation', id, { dtype: 'q8', progress_callback: progressFor('mtx') });
   mtxKey = key;
   return mtx;
 }

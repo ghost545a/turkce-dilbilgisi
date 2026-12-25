@@ -151,12 +151,12 @@
           <span>Speech model</span>
           <select id="asr-model">
             <optgroup label="Turkish-only (seda) — any computer">
-              <option value="seda-v0.2" selected>Seda — 15 % word errors in our test · 71 MB</option>
-              <option value="seda-tiny">Seda tiny — 21 % · 7 MB · fastest</option>
+              <option value="seda-v0.2" selected>Seda — 10 % word errors in our test · 71 MB</option>
+              <option value="seda-tiny">Seda tiny — 17 % · 7 MB · fastest</option>
             </optgroup>
             <optgroup label="Whisper — with punctuation">
-              <option value="small">Whisper Small — 22 % · about 240–560 MB</option>
-              <option value="turbo">Whisper Turbo — 9 % · about 540 MB · needs a graphics card, slow</option>
+              <option value="small">Whisper Small — 24 % · about 240–560 MB</option>
+              <option value="turbo">Whisper Turbo — 14 % · about 540 MB · needs a graphics card, slow</option>
             </optgroup>
           </select>
         </label>
@@ -175,7 +175,7 @@
           </select>
         </label>
         <p id="nllb-note" class="muted small warn" hidden>NLLB downloads about 0.9 GB the first time and needs a lot of memory; Safari and phones may run out. It is slow without a graphics card. If it fails, a small model is used instead (where one exists). Model: Meta NLLB-200, CC BY-NC 4.0 (non-commercial use).</p>
-        <p class="muted small">Word-error figures are from our test on 24 Turkish news-style clips (Google FLEURS); real videos vary. Models download once from Hugging Face and are normally cached by the browser. Nothing you play leaves this device.</p>
+        <p class="muted small">Word-error figures are from our test on 24 Turkish news-style clips (Google FLEURS) joined into one 6-minute recording at even volume; real videos vary. Models download once, from Hugging Face or this site, and are normally cached by the browser. Nothing you play leaves this device.</p>
       </div>
 
       <div id="auto-api" class="auto-pane" hidden>
@@ -202,6 +202,7 @@
       <div id="auto-progress" class="progress" hidden>
         <div class="bar"><span id="auto-bar"></span></div>
         <p id="auto-status" class="muted small" aria-live="polite"></p>
+        <p id="auto-live" class="small" hidden>The first lines are in the player. You can close this window and start watching; new lines keep arriving.</p>
       </div>
 
       <div id="auto-done" class="auto-done" hidden>
@@ -239,7 +240,7 @@
   <footer class="credit">
     Dictionary: English Wiktionary via <a href="https://kaikki.org/dictionary/Turkish/" target="_blank" rel="noopener">kaikki.org</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>.
     Web version of the <a href="https://github.com/ghost545a/trlearn-player" target="_blank" rel="noopener">TRLearn desktop player</a>.
-    Turkish speech models: <a href="https://huggingface.co/atasoglu/seda-v0.2" target="_blank" rel="noopener">seda</a> by atasoglu (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>), run with <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">sherpa-onnx</a> (Apache-2.0); punctuation by the seda formatter (CC BY-SA 4.0, built on turkish-small-bert-uncased, MIT) with ONNX Runtime Web (MIT); Whisper (MIT), opus-mt-tr-en and opus-mt-en-* (Apache-2.0) with Transformers.js. Optional best-quality translation: <a href="https://huggingface.co/Xenova/nllb-200-distilled-600M" target="_blank" rel="noopener">NLLB-200</a> by Meta (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a>, non-commercial use only).
+    Turkish speech models: <a href="https://huggingface.co/atasoglu/seda-v0.2" target="_blank" rel="noopener">seda</a> by atasoglu (<a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>), run with <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener">sherpa-onnx</a> (Apache-2.0); punctuation by the seda formatter (CC BY-SA 4.0, built on turkish-small-bert-uncased, MIT) with ONNX Runtime Web (MIT); Whisper (MIT); Turkish to English with Firefox's offline translator, <a href="https://github.com/browsermt/bergamot-translator" target="_blank" rel="noopener">Bergamot</a> and Mozilla's <a href="https://github.com/mozilla/firefox-translations-models" target="_blank" rel="noopener">Turkish model</a> (<a href="https://www.mozilla.org/MPL/2.0/" target="_blank" rel="noopener">MPL-2.0</a>); opus-mt-tr-en and opus-mt-en-* (Apache-2.0) with Transformers.js. Optional best-quality translation: <a href="https://huggingface.co/Xenova/nllb-200-distilled-600M" target="_blank" rel="noopener">NLLB-200</a> by Meta (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">CC BY-NC 4.0</a>, non-commercial use only).
   </footer>
 
   <div id="status" class="status hidden"></div>
