@@ -237,8 +237,10 @@ function refreshLangs() {
     if (c.en) have.add('en');
     for (const [code, text] of Object.entries(c.x || {})) if (text) have.add(code);
   }
-  state.langs = ['en', ...LANGUAGES.map((l) => l.code)].filter((code) => have.has(code));
+  const langs = ['en', ...LANGUAGES.map((l) => l.code)].filter((code) => have.has(code));
   const sel = $('sel-lang');
+  if (langs.join() === state.langs.join()) { sel.value = activeLang(); return; } // an open menu stays open
+  state.langs = langs;
   sel.replaceChildren(...state.langs.map((code) => {
     const o = el('option', '', code === 'en' ? 'English' : `${languageName(code)} · ${getLanguage(code).native}`);
     o.value = code;
@@ -275,6 +277,30 @@ export function setCues(cues, warnings = []) {
   renderTranscript();
   renderStage(-1);
   if (warnings.length) toast(warnings.join(' '), null, null, 8000);
+}
+
+/**
+ * Adds lines to the open lesson, or fills in their translations, while the
+ * learner may already be watching: the line on screen, an open word card and
+ * the place in the transcript stay as they are. `cues` starts with the lines
+ * that are there now; `lang` switches to that translation.
+ */
+export function updateCues(cues, lang) {
+  state.cues = cues;
+  if (lang) { state.lang = lang; storageSet(LANG_KEY, lang); }
+  refreshLangs();
+  visual.setCues(cues);
+  const list = $('transcript');
+  cues.forEach((cue, i) => {
+    const tx = list.children[i]?.querySelector('.t-en');
+    if (!tx) list.append(transcriptRow(cue, i));
+    else if (tx.textContent !== cueText(cue)) { tx.textContent = cueText(cue); markLang(tx, activeLang()); }
+  });
+  $('transcript-empty').hidden = cues.length > 0;
+  if (state.active >= 0) {
+    $('sub-en').textContent = cueText(cues[state.active]);
+    markLang($('sub-en'), activeLang());
+  }
 }
 
 function parseAndSet(trText, enText) {
@@ -397,20 +423,21 @@ function renderStage(i) {
   en.textContent = cueText(cue);
 }
 
+function transcriptRow(cue, i) {
+  const li = el('li');
+  const b = el('button');
+  b.type = 'button';
+  const tr = el('span', 't-tr', cue.tr); tr.lang = 'tr';
+  const tx = el('span', 't-en', cueText(cue)); markLang(tx, activeLang());
+  b.append(el('span', 't-time', fmtTime(cue.start)), tr, tx);
+  b.addEventListener('click', () => { if (state.media) { state.media.seek(cue.start + 0.01); state.media.play(); } });
+  li.append(b);
+  li.dataset.i = i;
+  return li;
+}
+
 function renderTranscript() {
-  const list = $('transcript');
-  list.replaceChildren(...state.cues.map((cue, i) => {
-    const li = el('li');
-    const b = el('button');
-    b.type = 'button';
-    const tr = el('span', 't-tr', cue.tr); tr.lang = 'tr';
-    const tx = el('span', 't-en', cueText(cue)); markLang(tx, activeLang());
-    b.append(el('span', 't-time', fmtTime(cue.start)), tr, tx);
-    b.addEventListener('click', () => { if (state.media) { state.media.seek(cue.start + 0.01); state.media.play(); } });
-    li.append(b);
-    li.dataset.i = i;
-    return li;
-  }));
+  $('transcript').replaceChildren(...state.cues.map(transcriptRow));
   $('transcript-empty').hidden = state.cues.length > 0;
 }
 
@@ -852,13 +879,13 @@ async function main() {
   updateButtons();
   setupAutoSubs({
     getSource: () => state.source,
-    getMedia: () => state.media,
-    setCues,
+    updateCues,
     toast,
     download,
     openModal,
-    onSubLinksCleared: () => { state.subLinks = { tr: '', en: '' }; },
-    showLanguage,
+    // The subtitles of the open lesson and the links they came from.
+    getSubs: () => ({ cues: state.cues, links: state.subLinks }),
+    setSubs: ({ cues, links }) => { setCues(cues); state.subLinks = links; },
   });
   // A timer rather than requestAnimationFrame, so subtitles keep up even
   // when the browser stops painting (background tab, covered window).

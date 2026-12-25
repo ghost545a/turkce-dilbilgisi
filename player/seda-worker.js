@@ -1,88 +1,55 @@
 // On-device Turkish speech recognition with the seda models (atasoglu,
 // CC BY-SA 4.0) running in sherpa-onnx's WebAssembly build (Apache-2.0).
 // A classic worker, because the sherpa-onnx build expects a global `Module`.
+// seda-pool.js runs several of these side by side and hands them the model
+// files and the compiled engine, so each is downloaded only once.
 //
-// Messages in:  {type: 'asr', audio: Float32Array (16 kHz mono), pieces: [{start, end}] in samples, size: 'tiny' | 'v0.2'}
-// Messages out: {type: 'download', stage: 'asr', file, loaded, total} · {type: 'asr', done, total}
-//               {type: 'asr-result', segments: [{start, end, text}]} · {type: 'error', message}
+// Messages in:  {type: 'init', wasm: WebAssembly.Module, files: [Blob × 4]}
+//               {type: 'decode', id, samples: Float32Array (16 kHz mono)}
+// Messages out: {type: 'ready'} · {type: 'decoded', id, words: [{text, time}]} (time in seconds)
+//               {type: 'error', message}
 
 const VENDOR = new URL('vendor/sherpa-onnx/', self.location.href).href;
-const REPOS = { tiny: 'atasoglu/seda-v0.2-tiny', 'v0.2': 'atasoglu/seda-v0.2' };
-// The `final/` export decodes a whole utterance with full context (the
-// model card's "accurate" second pass), which suits finished recordings.
-const FILES = ['final/encoder.int8.onnx', 'final/decoder.onnx', 'final/joiner.int8.onnx', 'tokens.txt'];
 const RATE = 16000;
+// The model consumes whole blocks of 5.12 s and needs a little audio beyond
+// each block. Anything shorter than a full block is never decoded, so the end
+// is padded with silence up to the next block and no further.
+const BLOCK_SEC = 5.12, LOOKAHEAD_SEC = 0.25, TAIL_SEC = 0.4;
 
 const post = (m) => self.postMessage(m);
-let runtime = null;
-let recognizer = null, recognizerKey = '';
+let recognizer = null;
 
-function loadRuntime() {
-  if (!runtime) {
-    runtime = new Promise((resolve, reject) => {
-      self.Module = {
-        locateFile: (path) => VENDOR + path,
-        // The release bundles an English model package; hand it an empty one
-        // so it is never downloaded, and write the Turkish model files instead.
-        getPreloadedPackage: () => new ArrayBuffer(0),
-        onRuntimeInitialized: () => resolve(self.Module),
-        onAbort: (what) => reject(new Error(`The speech engine could not start (${what}).`)),
-        print: () => {},
-        printErr: () => {},
-      };
-      try {
-        importScripts(VENDOR + 'sherpa-onnx-wasm-main-asr.js', VENDOR + 'sherpa-onnx-asr.js');
-      } catch (e) {
-        reject(e);
-      }
-    });
-  }
-  return runtime;
-}
-
-/** Downloads a model file (kept in the browser's cache after the first time). */
-async function fetchModelFile(repo, path) {
-  const url = `https://huggingface.co/${repo}/resolve/main/${path}`;
-  let cache = null;
-  try { cache = await caches.open('seda-models'); } catch { /* no Cache API */ }
-  const cached = cache && await cache.match(url);
-  if (cached) {
-    const buf = await cached.arrayBuffer();
-    post({ type: 'download', stage: 'asr', file: path, loaded: buf.byteLength, total: buf.byteLength, done: true });
-    return new Uint8Array(buf);
-  }
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Could not download ${path} (HTTP ${res.status}).`);
-  const total = Number(res.headers.get('content-length')) || 0;
-  const reader = res.body.getReader();
-  const chunks = [];
-  let loaded = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.length;
-    if (total) post({ type: 'download', stage: 'asr', file: path, loaded, total });
-  }
-  const out = new Uint8Array(loaded);
-  let o = 0;
-  for (const c of chunks) { out.set(c, o); o += c.length; }
-  post({ type: 'download', stage: 'asr', file: path, done: true });
-  if (cache) { try { await cache.put(url, new Response(out.slice())); } catch { /* quota */ } }
-  return out;
-}
-
-async function loadRecognizer(size) {
-  if (recognizer && recognizerKey === size) return recognizer;
-  const repo = REPOS[size];
-  if (!repo) throw new Error(`Unknown seda model "${size}".`);
-  const [Module, ...files] = await Promise.all([loadRuntime(), ...FILES.map((f) => fetchModelFile(repo, f))]);
-  const names = ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'];
-  names.forEach((name, i) => {
-    try { Module.FS_unlink('/' + name); } catch { /* not there yet */ }
-    Module.FS_createDataFile('/', name, files[i], true, true, true);
+function loadRuntime(wasm) {
+  return new Promise((resolve, reject) => {
+    self.Module = {
+      locateFile: (path) => VENDOR + path,
+      // The release bundles an English model package; hand it an empty one
+      // so it is never downloaded, and write the Turkish model files instead.
+      getPreloadedPackage: () => new ArrayBuffer(0),
+      instantiateWasm: (imports, done) => {
+        WebAssembly.instantiate(wasm, imports).then((instance) => done(instance, wasm), reject);
+        return {};
+      },
+      onRuntimeInitialized: () => resolve(self.Module),
+      onAbort: (what) => reject(new Error(`The speech engine could not start (${what}).`)),
+      print: () => {},
+      printErr: () => {},
+    };
+    try {
+      importScripts(VENDOR + 'sherpa-onnx-wasm-main-asr.js', VENDOR + 'sherpa-onnx-asr.js');
+    } catch (e) {
+      reject(e);
+    }
   });
-  if (recognizer) { try { recognizer.free(); } catch { /* already freed */ } }
+}
+
+async function init({ wasm, files }) {
+  const [Module, ...data] = await Promise.all([loadRuntime(wasm), ...files.map((f) => f.arrayBuffer())]);
+  ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'].forEach((name, i) => {
+    // The empty English package leaves placeholders under the same names.
+    try { Module.FS_unlink('/' + name); } catch { /* not there */ }
+    Module.FS_createDataFile('/', name, new Uint8Array(data[i]), true, true, true);
+  });
   recognizer = self.createOnlineRecognizer(Module, {
     featConfig: { sampleRate: RATE, featureDim: 80 },
     modelConfig: {
@@ -111,45 +78,51 @@ async function loadRecognizer(size) {
     ruleFsts: '',
     ruleFars: '',
   });
-  recognizerKey = size;
-  return recognizer;
+  // The files were copied into the recognizer; free the virtual disk's copy.
+  for (const name of ['encoder.onnx', 'decoder.onnx', 'joiner.onnx']) {
+    try { Module.FS_unlink('/' + name); } catch { /* harmless */ }
+  }
 }
 
-function decodePiece(rec, samples) {
-  const stream = rec.createStream();
+/** Word-piece tokens with times → whole words with the time each one starts. */
+function toWords({ tokens = [], timestamps = [] }) {
+  const words = [];
+  tokens.forEach((token, i) => {
+    const starts = /^[\s\u2581]/.test(token);
+    const text = token.replace(/[\s\u2581]+/g, '');
+    if (starts || !words.length) words.push({ text, time: timestamps[i] ?? 0 });
+    else words[words.length - 1].text += text;
+  });
+  // The engine always reports 0 for the very first token, however late the
+  // speech begins; the token after it has the right time.
+  if (words.length && tokens.length > 1) words[0].time = timestamps[1] ?? 0;
+  return words.filter((w) => w.text);
+}
+
+function decode(samples) {
+  const stream = recognizer.createStream();
   try {
+    const sec = samples.length / RATE;
+    const target = Math.ceil((sec + TAIL_SEC) / BLOCK_SEC) * BLOCK_SEC + LOOKAHEAD_SEC;
     stream.acceptWaveform(RATE, samples);
-    // The full-context model works in 5.12 s blocks: pad with enough
-    // silence that the last block of speech is decoded too.
-    stream.acceptWaveform(RATE, new Float32Array(Math.round(RATE * 6)));
+    stream.acceptWaveform(RATE, new Float32Array(Math.round((target - sec) * RATE)));
     stream.inputFinished();
-    while (rec.isReady(stream)) rec.decode(stream);
-    return (rec.getResult(stream).text || '').trim();
+    while (recognizer.isReady(stream)) recognizer.decode(stream);
+    return toWords(recognizer.getResult(stream));
   } finally {
     stream.free();
   }
 }
 
-async function transcribe({ audio, pieces, size }) {
-  const rec = await loadRecognizer(size);
-  const segments = [];
-  post({ type: 'asr', done: 0, total: pieces.length });
-  for (let i = 0; i < pieces.length; i++) {
-    const { start, end } = pieces[i];
-    const text = decodePiece(rec, audio.subarray(start, end));
-    if (text) {
-      // Spoken-form lowercase output: capitalise the start of each line.
-      segments.push({ start: start / RATE, end: end / RATE, text: text.charAt(0).toLocaleUpperCase('tr') + text.slice(1) });
-    }
-    if (i % 4 === 3 || i === pieces.length - 1) post({ type: 'asr', done: i + 1, total: pieces.length, partial: segments.length });
-  }
-  return segments;
-}
-
 self.onmessage = async ({ data }) => {
   try {
-    if (data.type === 'asr') post({ type: 'asr-result', segments: await transcribe(data) });
+    if (data.type === 'init') {
+      await init(data);
+      post({ type: 'ready' });
+    } else if (data.type === 'decode') {
+      post({ type: 'decoded', id: data.id, words: decode(data.samples) });
+    }
   } catch (e) {
-    post({ type: 'error', message: e && e.message ? e.message : String(e) });
+    post({ type: 'error', message: e?.message || `${e?.name || e}${e?.errno ? ` ${e.errno}` : ''}` });
   }
 };
