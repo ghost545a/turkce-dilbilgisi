@@ -93,20 +93,27 @@ async function transcribe({ audio, size, webgpu, f16 }) {
   return segments;
 }
 
+// The translation models here (opus-mt and NLLB) must get one line at a time. In
+// a batch the shorter lines are padded, and those then do not stop at the end of
+// the sentence but go on with dots, stray words or invented lines. Of 78 subtitle
+// lines, 34 (Arabic), 29 (Spanish) and 53 (Hindi) had such junk in batches of 8
+// and at most one did one by one, which also took only about half the time.
 async function translate({ lines }) {
   if (!mt) {
     mt = await pipeline(VERSION, 'translation', 'Xenova/opus-mt-tr-en', { dtype: 'q8', progress_callback: progressFor('mt') });
   }
   const out = [];
-  const BATCH = 8;
   post({ type: 'mt', done: 0, total: lines.length });
-  for (let i = 0; i < lines.length; i += BATCH) {
-    const batch = lines.slice(i, i + BATCH);
-    const res = await mt(batch, { max_new_tokens: 256 });
-    for (const r of Array.isArray(res) ? res : [res]) out.push(fixIcelandic(r.translation_text || ''));
-    post({ type: 'mt', done: Math.min(lines.length, i + BATCH), total: lines.length });
+  for (const line of lines) {
+    out.push(line.trim() ? fixIcelandic(await translateLine(mt, line)) : '');
+    post({ type: 'mt', done: out.length, total: lines.length });
   }
   return out;
+}
+
+async function translateLine(model, text, options) {
+  const [result] = await model(text, { max_new_tokens: 256, ...options });
+  return result.translation_text || '';
 }
 
 // Other target languages. 'light' translates English lines with a small
@@ -143,18 +150,12 @@ async function translateTo({ lines, lang, engine, nllb, prefix }) {
   const model = await loadMtx(engine, lang);
   const out = new Array(lines.length).fill('');
   const todo = lines.map((text, i) => ({ text: text.trim(), i })).filter((l) => l.text);
-  // NLLB must run one line at a time: in a padded batch it does not stop at the
-  // end of the sentence and appends junk in other languages (tested). That makes
-  // it slow, about 2-3 s per line on a processor.
-  const BATCH = engine === 'nllb' ? 1 : 8;
   post({ type: 'mtx', done: 0, total: todo.length });
-  for (let b = 0; b < todo.length; b += BATCH) {
-    const batch = todo.slice(b, b + BATCH);
-    const input = batch.map((l) => (engine === 'nllb' ? l.text : (prefix || '') + l.text));
-    const opts = engine === 'nllb' ? { src_lang: 'tur_Latn', tgt_lang: nllb, max_new_tokens: 256 } : { max_new_tokens: 256 };
-    const res = await model(input, opts);
-    (Array.isArray(res) ? res : [res]).forEach((r, k) => { out[batch[k].i] = tidyLine(r.translation_text || ''); });
-    post({ type: 'mtx', done: Math.min(todo.length, b + BATCH), total: todo.length });
+  for (const [k, { text, i }] of todo.entries()) {
+    out[i] = tidyLine(engine === 'nllb'
+      ? await translateLine(model, text, { src_lang: 'tur_Latn', tgt_lang: nllb })
+      : await translateLine(model, (prefix || '') + text));
+    post({ type: 'mtx', done: k + 1, total: todo.length });
   }
   return out;
 }
